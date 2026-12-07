@@ -14,6 +14,7 @@ type ToolBackend interface {
 	ListMachinesFormatted() (string, map[string]any, error)
 	SwitchMachine(targetID string) (string, map[string]any, error)
 	CallRPC(method string, params any) (*protocol.RPCResponse, error)
+	OpenPairing(maxDevices, windowMinutes int) (string, map[string]any, error)
 }
 
 type LocalToolBackend interface {
@@ -25,6 +26,7 @@ type LocalToolBackend interface {
 
 type MCPServerOptions struct {
 	DisableLocalTools bool
+	EnablePairingTool bool
 }
 
 type JSONRPCMessage struct {
@@ -76,8 +78,15 @@ func NewMCPServerWithBackend(backend ToolBackend, opts MCPServerOptions) *MCPSer
 	}
 }
 
+func (m *MCPServer) pairingToolEnabled() bool {
+	return m.opts.EnablePairingTool || protocol.TurnstileSiteKey != ""
+}
+
 func (m *MCPServer) ToolDefinitions() []MCPToolDefinition {
 	all := ToolDefinitions()
+	if m.opts.EnablePairingTool && protocol.TurnstileSiteKey == "" {
+		all = append(all, openPairingToolDefinition())
+	}
 	if !m.opts.DisableLocalTools {
 		return all
 	}
@@ -279,6 +288,19 @@ func (m *MCPServer) dispatchTool(name string, rawArgs json.RawMessage) (string, 
 		}
 		return m.backend.SwitchMachine(args.MachineID)
 
+	case "open_pairing":
+		if !m.pairingToolEnabled() {
+			return "", nil, fmt.Errorf("open_pairing tool is disabled (TurnstileSiteKey not configured)")
+		}
+		var args struct {
+			MaxDevices    int `json:"max_devices"`
+			WindowMinutes int `json:"window_minutes"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return "", nil, err
+		}
+		return m.backend.OpenPairing(args.MaxDevices, args.WindowMinutes)
+
 	case "switch_workdir", "read", "write", "edit", "glob", "grep", "shell", "job_list", "job_read", "job_kill":
 		var generic any
 		_ = json.Unmarshal(rawArgs, &generic)
@@ -347,8 +369,32 @@ func (m *MCPServer) dispatchTool(name string, rawArgs json.RawMessage) (string, 
 	return "", nil, fmt.Errorf("unknown tool: %s", name)
 }
 
+func openPairingToolDefinition() MCPToolDefinition {
+	return MCPToolDefinition{
+		Name:        "open_pairing",
+		Description: "Open a temporary in-memory WPS pairing window on the relay server so user-client devices can authenticate via Cloudflare Turnstile and receive a temporary token (kept alive while online, destroyed 24 hours after the device goes offline) without needing the fixed user key.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"max_devices": map[string]any{
+					"type":        "integer",
+					"minimum":     1,
+					"maximum":     5,
+					"description": "Maximum number of devices allowed to pair during this window (1-5, default: 1).",
+				},
+				"window_minutes": map[string]any{
+					"type":        "integer",
+					"minimum":     1,
+					"maximum":     15,
+					"description": "Duration of the pairing window in minutes (1-15, default: 5).",
+				},
+			},
+		},
+	}
+}
+
 func ToolDefinitions() []MCPToolDefinition {
-	return []MCPToolDefinition{
+	defs := []MCPToolDefinition{
 		{
 			Name:        "list_machines",
 			Description: "List all remote target machines currently connected to the relay server, showing their machine_id, OS, architecture, user, active shell, available shells, current working directory, and running background jobs.",
@@ -684,4 +730,8 @@ func ToolDefinitions() []MCPToolDefinition {
 			},
 		},
 	}
+	if protocol.TurnstileSiteKey != "" {
+		defs = append(defs, openPairingToolDefinition())
+	}
+	return defs
 }

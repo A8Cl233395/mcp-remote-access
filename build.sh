@@ -93,10 +93,35 @@ else
     echo "==> WARNING: DefaultServerAddr not specified (using 127.0.0.1:20055). Create .env or pass --default-server."
 fi
 
+if [[ -n "${TURNSTILE_SITE_KEY:-}" ]]; then
+    LDFLAGS="$LDFLAGS -X mcp-remoteaccess/internal/protocol.TurnstileSiteKey=$TURNSTILE_SITE_KEY"
+    echo "==> Embedding TurnstileSiteKey: $TURNSTILE_SITE_KEY"
+fi
+if [[ -n "${TURNSTILE_VERIFY_URL:-}" ]]; then
+    LDFLAGS="$LDFLAGS -X mcp-remoteaccess/internal/protocol.TurnstileVerifyURL=$TURNSTILE_VERIFY_URL"
+    echo "==> Embedding TurnstileVerifyURL: $TURNSTILE_VERIFY_URL"
+fi
+
+WEB_DIR="$ROOT_DIR/web"
+if [[ -f "$WEB_DIR/package.json" ]]; then
+    if command -v npm >/dev/null 2>&1; then
+        echo "==> Building embedded web assets (turnstile + linux-gui)..."
+        (
+            cd "$WEB_DIR"
+            if [[ ! -d "$WEB_DIR/node_modules" ]]; then
+                npm install
+            fi
+            npm run build
+        )
+    else
+        echo "==> npm not found; using prebuilt embedded web assets in internal/*/webdist/"
+    fi
+fi
+
 echo "==> Building Windows (amd64) binaries with standard Go..."
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o "$BIN_DIR/relay-server.exe" ./cmd/relay-server
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o "$BIN_DIR/dev-client.exe" ./cmd/dev-client
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS -H=windowsgui" -o "$BIN_DIR/user-client.exe" ./cmd/user-client
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o "$BIN_DIR/user-client.exe" ./cmd/user-client
 
 echo "==> Building Linux (amd64 & arm64) binaries with standard Go..."
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o "$BIN_DIR/relay-server-linux-amd64" ./cmd/relay-server
@@ -179,7 +204,7 @@ fi
 
 echo "==> Building Windows (386 / Win7+ compatible) user-client with go-win7..."
 GOROOT="$WIN7_TOOLCHAIN_DIR" GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=windows GOARCH=386 \
-    "$WIN7_GO_BIN" build -trimpath -ldflags="$LDFLAGS -H=windowsgui" -o "$BIN_DIR/user-client-windows-386.exe" ./cmd/user-client
+    "$WIN7_GO_BIN" build -trimpath -ldflags="$LDFLAGS" -o "$BIN_DIR/user-client-windows-386.exe" ./cmd/user-client
 
 echo "==> Populating ./releases/ for user-client auto-update..."
 cp -f "$BIN_DIR/user-client.exe" "$RELEASES_DIR/user-client-windows-amd64.exe"

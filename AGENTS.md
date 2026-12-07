@@ -15,7 +15,7 @@ Three-component pure-Go (`CGO_ENABLED=0`) suite bridging local MCP `stdio` to re
   .\build.ps1
   ```
   Reads `DEFAULT_SERVER` (or `DEFAULT_SERVER_ADDR` / `MCP_SERVER_ADDR`) from `.env` or `-DefaultServer` and embeds it via `-ldflags "-X mcp-remoteaccess/internal/protocol.DefaultServerAddr=..."`. Downloads `.toolchain/go-win7` (`XTLS/go-win7`, `patched-1.27.4`) on first run to build `user-client-windows-386.exe`.
-- **Manual single-binary build**: Always set `CGO_ENABLED=0`; Windows `user-client.exe` also requires `-ldflags="-H=windowsgui"` (it reattaches to parent console via `EnsureCLIConsole()` when passed CLI args).
+- **Manual single-binary build**: Always set `CGO_ENABLED=0` (Windows `user-client.exe` uses the standard Console subsystem so `-cli` outputs natively in the terminal and handles `Ctrl+C`; `hideConsoleWindow()` hides and detaches the console when double-clicked into GUI mode).
 - **Run all tests (unit + E2E)**:
   ```powershell
   go test -count=1 ./...

@@ -26,12 +26,18 @@
 
 Windows PowerShell 可使用 `.\build.ps1`，Linux / macOS / Git Bash 可使用 `./build.sh`：
 
-- **自动从 `.env` 读取公网服务器地址（推荐）**：
-  复制 `.env.example` 为 `.env`，填入你的中继服务器地址：
+- **自动从 `.env` 读取构建配置（推荐）**：
+  复制 `.env.example` 为 `.env`，填入你的中继服务器地址（及可选的 Turnstile 免密认证配置）：
   ```env
   DEFAULT_SERVER=example.com:20055
+  # 可选：配置 TURNSTILE_SITE_KEY 即启用 Turnstile + WPS 限时免密认证
+  # TURNSTILE_SITE_KEY=0x4AAAAAAA...
+  # 可选：自定义外部验证页地址（如 Cloudflare Workers/Pages）；留空则默认使用运行期 ServerAddr 拼接 /auth/turnstile
+  # TURNSTILE_VERIFY_URL=https://auth.example.com/
+  # 可选：覆盖打包进 web/dist/turnstile 的兑换接口地址（留空则自动基于 DEFAULT_SERVER 拼接）
+  # TURNSTILE_EXCHANGE_URL=https://example.com:20055/auth/turnstile/exchange
   ```
-  然后直接执行脚本，脚本会自动读取并注入（支持 `DEFAULT_SERVER`、`DEFAULT_SERVER_ADDR` 或 `MCP_SERVER_ADDR`）：
+  然后直接执行脚本，脚本会自动读取并注入（支持 `DEFAULT_SERVER`、`DEFAULT_SERVER_ADDR` 或 `MCP_SERVER_ADDR`），并在本机检测到 `npm` 时自动构建 `web/`（Vite + Vue 3 单文件产物，同步至 `internal/relay/webdist/turnstile.html` 与 `internal/agent/webdist/linux-gui.html`）：
   ```powershell
   # Windows PowerShell
   .\build.ps1
@@ -66,14 +72,15 @@ Windows PowerShell 可使用 `.\build.ps1`，Linux / macOS / Git Bash 可使用 
 | `GOARCH=amd64` / `arm64` / `386` | 目标 CPU 架构（构建 Win7 32 位 `386` 需使用 `.toolchain/go-win7` 并配合 `GOTOOLCHAIN=local`） |
 | `-trimpath` | 移除编译机本地源码绝对路径信息 |
 | `-ldflags="-s -w"` | 剥离符号表与 DWARF 调试信息，减小可执行文件体积 |
-| `-ldflags="-H=windowsgui"` | **仅 Windows `user-client.exe` 使用**：编译为 Windows GUI 子系统，双击运行时彻底不弹黑色 CMD 控制台窗口（传入 CLI 参数时会自动挂载父终端输出） |
 | `-ldflags="-X mcp-remoteaccess/internal/protocol.DefaultServerAddr=..."` | 编译期覆写客户端内置的默认中继服务器地址 |
+| `-ldflags="-X mcp-remoteaccess/internal/protocol.TurnstileSiteKey=..."` | 编译期启用 Turnstile + WPS 免密认证（非空时客户端 GUI 显示 **Quick Auth** 按钮，MCP 注册 `open_pairing` 工具） |
+| `-ldflags="-X mcp-remoteaccess/internal/protocol.TurnstileVerifyURL=..."` | 可选：覆盖客户端免密认证打开的外部验证页 URL（如 Cloudflare Workers/Pages 地址）；为空时基于运行期生效的 `ServerAddr` 拼接 `/auth/turnstile` |
 
 手动编译示例（PowerShell）：
 ```powershell
-# 编译 Windows 用户客户端（无黑框 + 注入默认公网地址）
+# 编译 Windows 用户客户端（注入默认公网地址；CLI 原生在当前终端输出并支持 Ctrl+C，双击进入 GUI 时自动隐藏控制台）
 $env:CGO_ENABLED="0"; $env:GOOS="windows"; $env:GOARCH="amd64"
-go build -trimpath -ldflags="-s -w -H=windowsgui -X mcp-remoteaccess/internal/protocol.DefaultServerAddr=example.com:20055" -o bin/user-client.exe ./cmd/user-client
+go build -trimpath -ldflags="-s -w -X mcp-remoteaccess/internal/protocol.DefaultServerAddr=example.com:20055" -o bin/user-client.exe ./cmd/user-client
 
 # 编译 Linux 用户客户端（amd64 / arm64）
 $env:CGO_ENABLED="0"; $env:GOOS="linux"; $env:GOARCH="amd64"
@@ -104,6 +111,7 @@ go build -trimpath -ldflags="-s -w -X mcp-remoteaccess/internal/protocol.Default
 | `-tls-key <path>` | `RELAY_TLS_KEY` | `""` | SSL/TLS 私钥文件路径（如 `privkey.pem`）；默认安全模式下必填 |
 | `-insecure` | `RELAY_INSECURE=1` | `false` | 允许无正规 SSL 证书运行（自动生成内存自签名 TLS 证书，并通过首字节嗅探同时兼容加密 `wss://`/`https://` 与明文 `ws://`/`http://`） |
 | `-mcp` | `RELAY_ENABLE_MCP=1` | `false` | 开启服务端 HTTP/SSE MCP 端点（`/mcp`、`/sse`、`/messages`）与 OAuth 2.0 兼容层 |
+| `-turnstile-secret <string>` | `RELAY_TURNSTILE_SECRET` | `""` | Cloudflare Turnstile Secret Key（不传则服务端免密认证与 WPS 配对关闭） |
 
 ### 2. 用户客户端 (`user-client`)
 
@@ -118,7 +126,8 @@ go build -trimpath -ldflags="-s -w -X mcp-remoteaccess/internal/protocol.Default
 | `-id <string>` | `MCP_MACHINE_ID` | `<hostname>-<随机后缀>`（启用保存时持久化） | 自定义当前目标机的 `machine_id` 标识 |
 | `-shell <string>` | `MCP_SHELL` | 自动按 Fallback 链探测 | 手动指定默认 Shell（如 `pwsh`, `powershell`, `cmd`, `bash`, `sh`, `ash` 或绝对路径）。未指定时 Windows 按 `pwsh -> powershell -> cmd`、Linux 按 `bash -> sh -> ash` 自动探测 |
 | `-workdir <path>` | `MCP_WORKDIR` | 当前启动目录 | 初始默认工作目录 |
-| `-save` | — | 本地已有配置时为 `true`，否则 `false` | CLI 模式下是否将 `user_key` 与 `machine_id` 写入本地配置文件（`user-client.json`） |
+| `-save` | — | 本地已有配置时为 `true`，否则 `false` | CLI 模式下是否将凭据（固定密钥或临时令牌独立槽位）与 `machine_id` 写入本地配置文件（`user-client.json`） |
+| `-quick-auth` | — | `false` | CLI 模式下使用 Turnstile + WPS 限时免密验证通道：在终端打印验证链接（不自动弹出浏览器），完成验证后将页面显示的临时令牌粘贴回终端建连（与显式 `-key` 互斥） |
 | `-no-update` | — | `false` | 禁用启动与重连时的自动更新检查 |
 | `-insecure` | `MCP_INSECURE=1` | `false` | 强制跳过 SSL 证书链校验并允许非加密连接（仅 CLI 可配，GUI 不暴露此选项；自更新重启时通过 `MCP_HANDOFF_STATE` 临时传递并在子进程启动前销毁） |
 
@@ -166,7 +175,18 @@ go build -trimpath -ldflags="-s -w -X mcp-remoteaccess/internal/protocol.Default
   - **Streamable HTTP**：`https://example.com:20055/mcp`
   - **Legacy HTTP+SSE**：`https://example.com:20055/sse`（消息投递至 `/messages`）
   - **鉴权方式**：支持 `X-Dev-Key: <dev-key>`、`Authorization: Bearer <dev-key>`、`?key=<dev-key>`，或使用内置 OAuth 2.0 端点（`/.well-known/oauth-protected-resource`、`/.well-known/oauth-authorization-server`、`/oauth/authorize`、`/oauth/token`，`client_secret` 校验 `-dev-key`）。
-  - **工具范围差异**：服务端 MCP 模式仅暴露 12 个纯远程控制工具；涉及本地磁盘与本地端口的 `upload`、`download`、`forwarding` 需通过本地 `dev-client` 使用。与 `dev-client` 一致，所有远程工具均作用于当前会话通过 `switch_machine` 选中的目标机。
+  - **工具范围差异**：服务端 MCP 模式仅暴露纯远程控制工具（12 个基础远程工具 + 启用 Turnstile 时的 `open_pairing`）；涉及本地磁盘与本地端口的 `upload`、`download`、`forwarding` 需通过本地 `dev-client` 使用。与 `dev-client` 一致，所有远程工具均作用于当前会话通过 `switch_machine` 选中的目标机。
+
+- **可选：启用 Turnstile + WPS 限时免密认证**：
+  无需将固定 `-user-key` 发给临时协助的用户，通过 MCP 工具按需开启一个限时、限设备数的内存配对窗口，用户点击客户端 **Quick Auth** 完成 Cloudflare Turnstile 验证即可获得内存临时令牌（设备在线期间持续有效，离线满 24 小时后自动销毁）：
+  1. **确定验证页域名**：可直接用 Relay 自托管（`https://example.com:20055/auth/turnstile`，无需额外部署），或新建 Cloudflare Workers / Pages 静态站点托管 `web/dist/turnstile/`。
+  2. **创建 Cloudflare Turnstile 小组件**：在 Hostname Management 中添加验证页域名，获取 **Site Key** 与 **Secret Key**。
+  3. **配置根目录 `.env` 与服务端启动项**：
+     - 根目录 `.env` 填入 `TURNSTILE_SITE_KEY`（若使用 Workers / Pages 托管再填 `TURNSTILE_VERIFY_URL`）。
+     - `relay-server` 启动项传入 `-turnstile-secret <Secret Key>`（或环境变量 `RELAY_TURNSTILE_SECRET`）。
+  4. **执行 `.\build.ps1` / `./build.sh`**：自动构建全平台二进制与 `web/dist/turnstile/index.html`（如使用 Workers / Pages，上传 `web/dist/turnstile/` 即可）。
+  5. **使用流程**：开发者通过 AI Agent 调用 `open_pairing`（上限 `max_devices <= 5`、`window_minutes <= 15`）开启配对窗口 → GUI 模式点击 **Quick Auth** 完成浏览器验证自动回传；CLI 模式执行 `user-client -cli -quick-auth`，点开终端打印的验证链接（支持本机或其他设备）完成验证后，将页面显示的临时令牌复制粘贴回终端即可建立连接。
+  - **安全与重连语义**：WPS 窗口与临时令牌均仅存于服务端内存（重启即失效），临时令牌在设备在线期间不会过期，设备离线后保留 24 小时供重连、超时自动销毁；兑换接口先过 Cloudflare `siteverify` 再原子扣减名额，并严格校验 `redirect_uri` 仅限 `127.0.0.1` / `localhost`；客户端为临时令牌单独开槽存储（不覆盖固定 `user_key`，启动时优先使用固定 Key 并自动清理过期令牌），服务端重启或令牌到期返回 `401` 时会立即停止重连、清理失效槽位并弹窗提示重新验证。
 
 ### 2. 在目标机器运行用户客户端 (`user-client`)
 
@@ -203,9 +223,9 @@ go build -trimpath -ldflags="-s -w -X mcp-remoteaccess/internal/protocol.Default
 
 ---
 
-## 提供的 15 个 MCP 工具
+## 提供的 MCP 工具（15 个基础工具 + 可选 `open_pairing`）
 
-> 注：通过本地 `dev-client` 接入时提供全部 15 个工具；通过 `relay-server -mcp` 远程直连时提供前 12 个远程工具（不含依赖开发者本地机器的 `upload`、`download`、`forwarding`）。
+> 注：通过本地 `dev-client` 接入时提供全部工具；通过 `relay-server -mcp` 远程直连时不含依赖开发者本地机器的 `upload`、`download`、`forwarding`。当构建期配置了 `TURNSTILE_SITE_KEY` 时，两条路径均会自动注册 `open_pairing` 工具。
 
 1. `list_machines`：列出所有在线目标机及其 OS、架构、当前 Shell、可用 Shell、工作目录、后台任务数。
 2. `switch_machine`：切换当前操作的目标机并返回环境快照。
@@ -225,3 +245,4 @@ go build -trimpath -ldflags="-s -w -X mcp-remoteaccess/internal/protocol.Default
 13. `upload`：从开发者本机流式上传文件或整个目录到远程目标机（含 SHA256 校验，仅 `dev-client` 可用）。
 14. `download`：从远程目标机流式下载文件或整个目录到开发者本机（含 SHA256 校验，仅 `dev-client` 可用）。
 15. `forwarding`：统一管理双向 TCP/UDP 端口转发（`action: "add" | "remove" | "list"`，`protocol: "tcp" | "udp"`，支持 `remote_to_local` 与 `local_to_remote`，仅 `dev-client` 可用）。
+16. `open_pairing`（仅配置 `TURNSTILE_SITE_KEY` 时注册）：在 `relay-server` 上开启内存态 WPS 限时免密配对窗口（入参 `max_devices` 1–5、默认 1；`window_minutes` 1–15、默认 5），同时支持 `dev-client` 与 `relay-server -mcp`。

@@ -306,6 +306,62 @@ func (s *Session) ListMachinesFormatted() (string, map[string]any, error) {
 	return text, meta, nil
 }
 
+func FormatOpenPairing(res protocol.OpenPairingResponse) (string, map[string]any) {
+	expStr := time.Unix(res.ExpiresAt, 0).Format(time.RFC3339)
+	text := fmt.Sprintf(
+		"WPS pairing window opened:\n  Max devices:    %d\n  Remaining:      %d\n  Window:         %d minute(s)\n  Expires at:     %s\nGO GO GO",
+		res.MaxDevices,
+		res.Remaining,
+		res.WindowMinutes,
+		expStr,
+	)
+	return text, map[string]any{
+		"max_devices":    res.MaxDevices,
+		"remaining":      res.Remaining,
+		"window_minutes": res.WindowMinutes,
+		"expires_at":     res.ExpiresAt,
+	}
+}
+
+func (s *Session) OpenPairing(maxDevices, windowMinutes int) (string, map[string]any, error) {
+	bs, err := s.openStream()
+	if err != nil {
+		return "", nil, err
+	}
+	defer bs.Close()
+
+	payload, err := json.Marshal(protocol.OpenPairingRequest{
+		MaxDevices:    maxDevices,
+		WindowMinutes: windowMinutes,
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	if err := protocol.WriteLineJSON(bs, protocol.StreamHeader{
+		StreamType: protocol.StreamTypeOpenPairing,
+		Payload:    payload,
+	}); err != nil {
+		return "", nil, err
+	}
+
+	var ack protocol.StreamAck
+	if err := bs.ReadLineJSON(&ack); err != nil {
+		return "", nil, err
+	}
+	if !ack.OK {
+		return "", nil, fmt.Errorf("%s", ack.Error)
+	}
+
+	var res protocol.OpenPairingResponse
+	if len(ack.Data) > 0 {
+		if err := json.Unmarshal(ack.Data, &res); err != nil {
+			return "", nil, err
+		}
+	}
+	text, meta := FormatOpenPairing(res)
+	return text, meta, nil
+}
+
 func (s *Session) SwitchMachine(targetID string) (string, map[string]any, error) {
 	targetID = strings.TrimSpace(targetID)
 	if targetID == "" {

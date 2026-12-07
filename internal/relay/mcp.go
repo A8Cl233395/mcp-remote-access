@@ -98,6 +98,15 @@ func (b *relayMCPBackend) CallRPC(method string, params any) (*protocol.RPCRespo
 	return b.callRPCOnMachine(b.sess.getActiveMachineID(), method, params)
 }
 
+func (b *relayMCPBackend) OpenPairing(maxDevices, windowMinutes int) (string, map[string]any, error) {
+	res, err := b.srv.OpenPairing(maxDevices, windowMinutes)
+	if err != nil {
+		return "", nil, err
+	}
+	text, meta := dev.FormatOpenPairing(res)
+	return text, meta, nil
+}
+
 func (b *relayMCPBackend) callRPCOnMachine(targetMachineID, method string, params any) (*protocol.RPCResponse, error) {
 	agent, err := b.srv.findAgent(targetMachineID)
 	if err != nil {
@@ -138,6 +147,7 @@ func (s *Server) newMCPSession(id string, withSSE bool) *mcpSession {
 	backend := &relayMCPBackend{srv: s, sess: ms}
 	ms.mcpSrv = dev.NewMCPServerWithBackend(backend, dev.MCPServerOptions{
 		DisableLocalTools: true,
+		EnablePairingTool: s.turnstileSiteKey() != "",
 	})
 	return ms
 }

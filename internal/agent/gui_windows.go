@@ -10,6 +10,8 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"mcp-remoteaccess/internal/protocol"
 )
 
 var (
@@ -36,10 +38,16 @@ var (
 	procLoadIconW        = user32.NewProc("LoadIconW")
 	procGetSystemMetrics = user32.NewProc("GetSystemMetrics")
 	procInvalidateRect   = user32.NewProc("InvalidateRect")
-	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
-	procGetConsoleWindow = kernel32.NewProc("GetConsoleWindow")
-	procAttachConsole    = kernel32.NewProc("AttachConsole")
-	procCreateActCtxW    = kernel32.NewProc("CreateActCtxW")
+	procGetModuleHandleW      = kernel32.NewProc("GetModuleHandleW")
+	procGetConsoleWindow      = kernel32.NewProc("GetConsoleWindow")
+	procGetConsoleProcessList = kernel32.NewProc("GetConsoleProcessList")
+	procFreeConsole           = kernel32.NewProc("FreeConsole")
+	procAttachConsole         = kernel32.NewProc("AttachConsole")
+	procSetConsoleCtrlHandler = kernel32.NewProc("SetConsoleCtrlHandler")
+	procGetStdHandle          = kernel32.NewProc("GetStdHandle")
+	procSetStdHandle          = kernel32.NewProc("SetStdHandle")
+	procGetFileType           = kernel32.NewProc("GetFileType")
+	procCreateActCtxW         = kernel32.NewProc("CreateActCtxW")
 	procActivateActCtx   = kernel32.NewProc("ActivateActCtx")
 	procGetStockObject   = gdi32.NewProc("GetStockObject")
 	procCreateFontW      = gdi32.NewProc("CreateFontW")
@@ -51,24 +59,82 @@ var (
 const (
 	attachParentProcess = ^uintptr(0) // (DWORD)-1
 	swHide              = 0
+
+	stdInputHandle  = ^uintptr(10 - 1) // (DWORD)-10
+	stdOutputHandle = ^uintptr(11 - 1) // (DWORD)-11
+	stdErrorHandle  = ^uintptr(12 - 1) // (DWORD)-12
+	fileTypeDisk    = 1
+	fileTypePipe    = 3
 )
 
-// EnsureCLIConsole attaches to the parent terminal console if the binary was compiled
-// with -H=windowsgui and launched with -cli from an interactive shell.
-func EnsureCLIConsole() {
-	r, _, _ := procAttachConsole.Call(attachParentProcess)
-	if r != 0 {
-		if f, err := os.OpenFile("CONOUT$", os.O_RDWR, 0); err == nil {
-			os.Stdout = f
-			os.Stderr = f
-		}
+var cliConsoleOnce sync.Once
+
+// isRedirectedStdHandle reports whether stdHandle points to a real redirected file or pipe
+// (e.g. "> log.txt", "| Out-Host", SSH, Git Bash, or CI). Unattached inherited console handles
+// report FILE_TYPE_CHAR (2) in PowerShell 7 / Windows Terminal even when GetConsoleWindow() == 0,
+// so FILE_TYPE_CHAR must NOT be treated as redirected.
+func isRedirectedStdHandle(stdHandle uintptr) bool {
+	h, _, _ := procGetStdHandle.Call(stdHandle)
+	if h == 0 || h == ^uintptr(0) {
+		return false
 	}
+	ft, _, _ := procGetFileType.Call(h)
+	return ft == fileTypeDisk || ft == fileTypePipe
 }
 
+func bindConsoleStdio() {
+	if !isRedirectedStdHandle(stdInputHandle) {
+		if f, err := os.OpenFile("CONIN$", os.O_RDWR, 0); err == nil {
+			os.Stdin = f
+			_, _, _ = procSetStdHandle.Call(stdInputHandle, f.Fd())
+		}
+	}
+	if !isRedirectedStdHandle(stdOutputHandle) || !isRedirectedStdHandle(stdErrorHandle) {
+		if f, err := os.OpenFile("CONOUT$", os.O_RDWR, 0); err == nil {
+			if !isRedirectedStdHandle(stdOutputHandle) {
+				os.Stdout = f
+				_, _, _ = procSetStdHandle.Call(stdOutputHandle, f.Fd())
+			}
+			if !isRedirectedStdHandle(stdErrorHandle) {
+				os.Stderr = f
+				_, _, _ = procSetStdHandle.Call(stdErrorHandle, f.Fd())
+			}
+		}
+	}
+	// Ensure Ctrl+C is not ignored on the console (e.g. if inherited from CREATE_NEW_PROCESS_GROUP).
+	_, _, _ = procSetConsoleCtrlHandler.Call(0, 0)
+}
+
+// EnsureCLIConsole ensures CLI mode has Ctrl+C enabled on its console, and falls back to
+// AttachConsole if the binary was manually built with -H=windowsgui.
+func EnsureCLIConsole() {
+	cliConsoleOnce.Do(func() {
+		if hConsole, _, _ := procGetConsoleWindow.Call(); hConsole != 0 {
+			_, _, _ = procSetConsoleCtrlHandler.Call(0, 0)
+			return
+		}
+		if isRedirectedStdHandle(stdOutputHandle) && isRedirectedStdHandle(stdErrorHandle) {
+			return
+		}
+		if r, _, _ := procAttachConsole.Call(attachParentProcess); r != 0 {
+			bindConsoleStdio()
+		}
+	})
+}
+
+// hideConsoleWindow hides and detaches the console window when entering GUI mode,
+// only if this process is the sole owner of the console (e.g. double-clicked in Explorer),
+// so launching GUI from an existing PowerShell/CMD terminal does not hide the user's shell.
 func hideConsoleWindow() {
 	hConsole, _, _ := procGetConsoleWindow.Call()
-	if hConsole != 0 {
+	if hConsole == 0 {
+		return
+	}
+	var pids [2]uint32
+	count, _, _ := procGetConsoleProcessList.Call(uintptr(unsafe.Pointer(&pids[0])), uintptr(len(pids)))
+	if count <= 1 {
 		_, _, _ = procShowWindow.Call(hConsole, swHide)
+		_, _, _ = procFreeConsole.Call()
 	}
 }
 
@@ -109,10 +175,11 @@ const (
 	idcArrow       = 32512
 	idiApplication = 32512
 	defaultGuiFont = 17
-	idEditKey      = 102
-	idBtnConnect   = 103
-	idStaticStatus = 104
+	idEditKey       = 102
+	idBtnConnect    = 103
+	idStaticStatus  = 104
 	idCheckSaveFile = 105
+	idBtnQuickAuth  = 106
 )
 
 type actCtxW struct {
@@ -192,20 +259,22 @@ var (
 	hwndMain        syscall.Handle
 	hwndSubTitle    syscall.Handle
 	hwndKeyEdit     syscall.Handle
-	hwndSaveFileChk syscall.Handle
-	hwndBtnConnect  syscall.Handle
-	hwndStatusBox   syscall.Handle
-	hwndStatus      syscall.Handle
-	hbrBg           uintptr
-	hbrStatIdle     uintptr
-	hbrStatOk       uintptr
-	hbrStatErr      uintptr
-	latestStatus    string
-	latestError     string
-	guiRunSeq       uint64
-	guiCancel       context.CancelFunc
-	guiClient       *Client
-	guiBaseOpts     ClientOptions
+	hwndSaveFileChk  syscall.Handle
+	hwndBtnConnect   syscall.Handle
+	hwndBtnQuickAuth syscall.Handle
+	hwndStatusBox    syscall.Handle
+	hwndStatus       syscall.Handle
+	hbrBg            uintptr
+	hbrStatIdle      uintptr
+	hbrStatOk        uintptr
+	hbrStatErr       uintptr
+	latestStatus     string
+	latestError      string
+	guiRunSeq        uint64
+	guiCancel        context.CancelFunc
+	guiAuthCancel    context.CancelFunc
+	guiClient        *Client
+	guiBaseOpts      ClientOptions
 )
 
 func setWindowText(hwnd syscall.Handle, text string) {
@@ -264,6 +333,7 @@ func startOrRestartAgent(userKey string, saveFile bool) {
 	if guiClient == nil {
 		opts := guiBaseOpts
 		opts.UserKey = userKey
+		opts.UseTempToken = false
 		if opts.MachineID == "" {
 			opts.MachineID = pCfg.MachineID
 		}
@@ -283,6 +353,91 @@ func startOrRestartAgent(userKey string, saveFile bool) {
 			showGUIError(seq, err.Error())
 		}
 	}(mySeq, ctx)
+}
+
+func startAgentWithTempToken(token string, expiresAt int64, saveFile bool) {
+	token = strings.TrimSpace(token)
+	if !IsTempTokenValid(token, expiresAt) {
+		updateGUIStatus("Status: Temporary token is invalid or expired.")
+		return
+	}
+
+	pCfg := LoadPersistentConfig()
+	if saveFile {
+		// Store in independent temp_token slot; never overwrite pCfg.UserKey
+		pCfg.TempToken = token
+		pCfg.TempTokenExpiresAt = expiresAt
+		if guiBaseOpts.MachineID != "" {
+			pCfg.MachineID = guiBaseOpts.MachineID
+		}
+		_ = SavePersistentConfig(pCfg)
+	} else {
+		_ = RemoveConfigFile()
+	}
+
+	guiMu.Lock()
+	if guiCancel != nil {
+		guiCancel()
+		guiCancel = nil
+	}
+	guiRunSeq++
+	mySeq := guiRunSeq
+	latestError = ""
+	ctx, cancel := context.WithCancel(context.Background())
+	guiCancel = cancel
+
+	if guiClient == nil {
+		opts := guiBaseOpts
+		opts.TempToken = token
+		opts.TempTokenExpiresAt = expiresAt
+		opts.UseTempToken = true
+		if opts.MachineID == "" {
+			opts.MachineID = pCfg.MachineID
+		}
+		opts.OnStatus = func(st string) {
+			updateGUIStatus("Status: " + st)
+		}
+		guiClient = NewClient(opts)
+	} else {
+		guiClient.SetTempToken(token, expiresAt)
+	}
+	client := guiClient
+	guiMu.Unlock()
+
+	go func(seq uint64, runCtx context.Context) {
+		err := client.Run(runCtx)
+		if err != nil && runCtx.Err() == nil {
+			showGUIError(seq, err.Error())
+		}
+	}(mySeq, ctx)
+}
+
+func startQuickAuth(saveFile bool) {
+	guiMu.Lock()
+	if guiAuthCancel != nil {
+		guiAuthCancel()
+		guiAuthCancel = nil
+	}
+	guiRunSeq++
+	mySeq := guiRunSeq
+	authCtx, cancel := context.WithCancel(context.Background())
+	guiAuthCancel = cancel
+	serverAddr := guiBaseOpts.ServerAddr
+	insecure := guiBaseOpts.Insecure
+	guiMu.Unlock()
+
+	updateGUIStatus("Status: Opening browser for Quick Auth...")
+
+	go func(seq uint64, ctx context.Context) {
+		res, err := RunTurnstileAuth(ctx, serverAddr, insecure)
+		if err != nil {
+			if ctx.Err() == nil {
+				showGUIError(seq, "Quick Auth failed: "+err.Error())
+			}
+			return
+		}
+		startAgentWithTempToken(res.Token, res.ExpiresAt, saveFile)
+	}(mySeq, authCtx)
 }
 
 func updateGUIStatus(st string) {
@@ -348,14 +503,19 @@ func wndProc(hwnd syscall.Handle, message uint32, wParam, lParam uintptr) uintpt
 		hwndKeyEdit = createCtrl(wsExClientEdge, "EDIT", guiBaseOpts.UserKey, wsChild|wsVisible|wsTabStop|esAutoHScroll, 22, 92, 380, 28, idEditKey, hFontUI)
 		_, _, _ = procSendMessageW.Call(uintptr(hwndKeyEdit), emSetMargins, 3, (6<<16)|6)
 
-		hwndSaveFileChk = createCtrl(0, "BUTTON", "Save Login State", wsChild|wsVisible|wsTabStop|bsAutoCheckbox, 22, 134, 180, 24, idCheckSaveFile, hFontUI)
+		if protocol.TurnstileSiteKey != "" {
+			hwndSaveFileChk = createCtrl(0, "BUTTON", "Save Login State", wsChild|wsVisible|wsTabStop|bsAutoCheckbox, 22, 134, 142, 24, idCheckSaveFile, hFontUI)
+			hwndBtnQuickAuth = createCtrl(0, "BUTTON", "Quick Auth", wsChild|wsVisible|wsTabStop, 174, 130, 110, 32, idBtnQuickAuth, hFontBtn)
+			hwndBtnConnect = createCtrl(0, "BUTTON", "Connect", wsChild|wsVisible|wsTabStop|bsDefPushButton, 292, 130, 110, 32, idBtnConnect, hFontBtn)
+		} else {
+			hwndSaveFileChk = createCtrl(0, "BUTTON", "Save Login State", wsChild|wsVisible|wsTabStop|bsAutoCheckbox, 22, 134, 180, 24, idCheckSaveFile, hFontUI)
+			hwndBtnConnect = createCtrl(0, "BUTTON", "Connect", wsChild|wsVisible|wsTabStop|bsDefPushButton, 282, 130, 120, 32, idBtnConnect, hFontBtn)
+		}
 		initCheck := bstUnchecked
 		if HasConfigFile() {
 			initCheck = bstChecked
 		}
 		_, _, _ = procSendMessageW.Call(uintptr(hwndSaveFileChk), bmSetCheck, uintptr(initCheck), 0)
-
-		hwndBtnConnect = createCtrl(0, "BUTTON", "Connect", wsChild|wsVisible|wsTabStop|bsDefPushButton, 282, 130, 120, 32, idBtnConnect, hFontBtn)
 		hwndStatusBox = createCtrl(0, "STATIC", "", wsChild|wsVisible|wsBorder, 22, 174, 380, 52, 0, hFontUI)
 		hwndStatus = createCtrl(0, "STATIC", "Status: Idle", wsChild|wsVisible|ssEditControl, 32, 182, 360, 36, idStaticStatus, hFontUI)
 		_, _, _ = procSetFocus.Call(uintptr(hwndKeyEdit))
@@ -402,6 +562,11 @@ func wndProc(hwnd syscall.Handle, message uint32, wParam, lParam uintptr) uintpt
 			checkState, _, _ := procSendMessageW.Call(uintptr(hwndSaveFileChk), bmGetCheck, 0, 0)
 			saveFile := checkState == bstChecked
 			startOrRestartAgent(key, saveFile)
+			return 0
+		case idBtnQuickAuth:
+			checkState, _, _ := procSendMessageW.Call(uintptr(hwndSaveFileChk), bmGetCheck, 0, 0)
+			saveFile := checkState == bstChecked
+			startQuickAuth(saveFile)
 			return 0
 		case idCheckSaveFile:
 			if notifyCode == bnClicked {
@@ -452,8 +617,13 @@ func wndProc(hwnd syscall.Handle, message uint32, wParam, lParam uintptr) uintpt
 		hwndKeyEdit = 0
 		hwndSaveFileChk = 0
 		hwndBtnConnect = 0
+		hwndBtnQuickAuth = 0
 		hwndStatusBox = 0
 		hwndStatus = 0
+		if guiAuthCancel != nil {
+			guiAuthCancel()
+			guiAuthCancel = nil
+		}
 		if guiCancel != nil {
 			guiCancel()
 			guiCancel = nil
@@ -526,7 +696,9 @@ func RunGUI(opts ClientOptions) error {
 	_, _, _ = procShowWindow.Call(h, swShow)
 	_, _, _ = procUpdateWindow.Call(h)
 
-	if strings.TrimSpace(opts.UserKey) != "" {
+	if opts.UseTempToken && IsTempTokenValid(opts.TempToken, opts.TempTokenExpiresAt) {
+		startAgentWithTempToken(opts.TempToken, opts.TempTokenExpiresAt, HasConfigFile())
+	} else if strings.TrimSpace(opts.UserKey) != "" {
 		startOrRestartAgent(opts.UserKey, HasConfigFile())
 	} else {
 		updateGUIStatus("Status: Enter Connection Key and click Connect.")

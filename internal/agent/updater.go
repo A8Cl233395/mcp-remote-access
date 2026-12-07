@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -120,14 +121,17 @@ func CheckAndDownloadUpdate(serverAddr, userKey, targetExePath, goos, goarch str
 }
 
 func CheckAndDownloadUpdateWithInsecure(serverAddr, userKey, targetExePath, goos, goarch string, insecure bool) (bool, error) {
-	return checkAndDownloadUpdateWithStatus(serverAddr, userKey, targetExePath, goos, goarch, insecure, false, nil)
+	return checkAndDownloadUpdateWithStatus(context.Background(), serverAddr, userKey, targetExePath, goos, goarch, insecure, false, nil)
 }
 
 func CheckAndDownloadUpdateWithOptions(serverAddr, userKey, targetExePath, goos, goarch string, insecure, noProxy bool) (bool, error) {
-	return checkAndDownloadUpdateWithStatus(serverAddr, userKey, targetExePath, goos, goarch, insecure, noProxy, nil)
+	return checkAndDownloadUpdateWithStatus(context.Background(), serverAddr, userKey, targetExePath, goos, goarch, insecure, noProxy, nil)
 }
 
-func checkAndDownloadUpdateWithStatus(serverAddr, userKey, targetExePath, goos, goarch string, insecure, noProxy bool, onStatus func(string)) (bool, error) {
+func checkAndDownloadUpdateWithStatus(ctx context.Context, serverAddr, userKey, targetExePath, goos, goarch string, insecure, noProxy bool, onStatus func(string)) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if onStatus != nil {
 		onStatus("Checking for updates...")
 	}
@@ -152,17 +156,17 @@ func checkAndDownloadUpdateWithStatus(serverAddr, userKey, targetExePath, goos, 
 		Transport: tr,
 	}
 	manifestURL := fmt.Sprintf("%s/update/manifest?os=%s&arch=%s", baseURL, url.QueryEscape(goos), url.QueryEscape(goarch))
-	req, err := http.NewRequest("GET", manifestURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", manifestURL, nil)
 	if err != nil {
 		return false, err
 	}
 	req.Header.Set(protocol.HeaderUserKey, userKey)
 
 	resp, err := client.Do(req)
-	if err != nil && insecure && strings.HasPrefix(baseURL, "https://") {
+	if err != nil && ctx.Err() == nil && insecure && strings.HasPrefix(baseURL, "https://") {
 		httpBase := "http://" + strings.TrimPrefix(baseURL, "https://")
 		manifestURL = fmt.Sprintf("%s/update/manifest?os=%s&arch=%s", httpBase, url.QueryEscape(goos), url.QueryEscape(goarch))
-		if req2, reqErr := http.NewRequest("GET", manifestURL, nil); reqErr == nil {
+		if req2, reqErr := http.NewRequestWithContext(ctx, "GET", manifestURL, nil); reqErr == nil {
 			req2.Header.Set(protocol.HeaderUserKey, userKey)
 			if resp2, err2 := client.Do(req2); err2 == nil {
 				baseURL = httpBase
@@ -203,7 +207,7 @@ func checkAndDownloadUpdateWithStatus(serverAddr, userKey, targetExePath, goos, 
 		Transport: tr,
 	}
 	binURL := fmt.Sprintf("%s/update/binary?os=%s&arch=%s", baseURL, url.QueryEscape(goos), url.QueryEscape(goarch))
-	dlReq, err := http.NewRequest("GET", binURL, nil)
+	dlReq, err := http.NewRequestWithContext(ctx, "GET", binURL, nil)
 	if err != nil {
 		_ = f.Close()
 		_ = os.Remove(newPath)
@@ -258,13 +262,16 @@ const handoffStateEnv = "MCP_HANDOFF_STATE"
 // RestartState holds in-memory session state passed across a self-update restart
 // without persisting credentials to disk when "Save Login State" is disabled.
 type RestartState struct {
-	ServerAddr string `json:"server_addr,omitempty"`
-	UserKey    string `json:"user_key,omitempty"`
-	MachineID  string `json:"machine_id,omitempty"`
-	Shell      string `json:"shell,omitempty"`
-	Workdir    string `json:"workdir,omitempty"`
-	Insecure   bool   `json:"insecure,omitempty"`
-	NoProxy    bool   `json:"no_proxy,omitempty"`
+	ServerAddr         string `json:"server_addr,omitempty"`
+	UserKey            string `json:"user_key,omitempty"`
+	TempToken          string `json:"temp_token,omitempty"`
+	TempTokenExpiresAt int64  `json:"temp_token_expires_at,omitempty"`
+	UsingTempToken     bool   `json:"using_temp_token,omitempty"`
+	MachineID          string `json:"machine_id,omitempty"`
+	Shell              string `json:"shell,omitempty"`
+	Workdir            string `json:"workdir,omitempty"`
+	Insecure           bool   `json:"insecure,omitempty"`
+	NoProxy            bool   `json:"no_proxy,omitempty"`
 }
 
 // ConsumeRestartState reads and immediately clears the one-shot restart handoff
@@ -305,11 +312,19 @@ func SelfUpdateAndRestart(serverAddr, userKey string, insecure bool, onStatus fu
 }
 
 func SelfUpdateAndRestartWithState(state RestartState, onStatus func(string)) error {
+	return SelfUpdateAndRestartWithContext(context.Background(), state, onStatus)
+}
+
+func SelfUpdateAndRestartWithContext(ctx context.Context, state RestartState, onStatus func(string)) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	updated, err := checkAndDownloadUpdateWithStatus(state.ServerAddr, state.UserKey, exe, runtime.GOOS, runtime.GOARCH, state.Insecure, state.NoProxy, onStatus)
+	authKey := state.UserKey
+	if state.UsingTempToken && strings.TrimSpace(state.TempToken) != "" {
+		authKey = state.TempToken
+	}
+	updated, err := checkAndDownloadUpdateWithStatus(ctx, state.ServerAddr, authKey, exe, runtime.GOOS, runtime.GOARCH, state.Insecure, state.NoProxy, onStatus)
 	if err != nil {
 		return err
 	}

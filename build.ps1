@@ -48,6 +48,36 @@ if ($DefaultServer -ne "") {
     Write-Host "==> WARNING: DefaultServerAddr not specified (using 127.0.0.1:20055). Create .env or pass -DefaultServer." -ForegroundColor DarkYellow
 }
 
+if ($env:TURNSTILE_SITE_KEY) {
+    $LdFlags = "$LdFlags -X mcp-remoteaccess/internal/protocol.TurnstileSiteKey=$($env:TURNSTILE_SITE_KEY)"
+    Write-Host "==> Embedding TurnstileSiteKey: $($env:TURNSTILE_SITE_KEY)" -ForegroundColor Yellow
+}
+if ($env:TURNSTILE_VERIFY_URL) {
+    $LdFlags = "$LdFlags -X mcp-remoteaccess/internal/protocol.TurnstileVerifyURL=$($env:TURNSTILE_VERIFY_URL)"
+    Write-Host "==> Embedding TurnstileVerifyURL: $($env:TURNSTILE_VERIFY_URL)" -ForegroundColor Yellow
+}
+
+$WebDir = Join-Path $RootDir "web"
+if (Test-Path (Join-Path $WebDir "package.json")) {
+    $npmCmd = Get-Command npm -ErrorAction SilentlyContinue
+    if ($npmCmd) {
+        Write-Host "==> Building embedded web assets (turnstile + linux-gui)..." -ForegroundColor Cyan
+        Push-Location $WebDir
+        try {
+            if (-not (Test-Path (Join-Path $WebDir "node_modules"))) {
+                npm install
+                if ($LASTEXITCODE -ne 0) { throw "npm install failed with exit code $LASTEXITCODE" }
+            }
+            npm run build
+            if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE" }
+        } finally {
+            Pop-Location
+        }
+    } else {
+        Write-Host "==> npm not found; using prebuilt embedded web assets in internal/*/webdist/" -ForegroundColor DarkYellow
+    }
+}
+
 Write-Host "==> Building Windows (amd64) binaries with standard Go..." -ForegroundColor Cyan
 $env:CGO_ENABLED = "0"
 $env:GOOS = "windows"
@@ -55,7 +85,7 @@ $env:GOARCH = "amd64"
 
 go build -trimpath -ldflags="$LdFlags" -o (Join-Path $BinDir "relay-server.exe") ./cmd/relay-server
 go build -trimpath -ldflags="$LdFlags" -o (Join-Path $BinDir "dev-client.exe") ./cmd/dev-client
-go build -trimpath -ldflags="$LdFlags -H=windowsgui" -o (Join-Path $BinDir "user-client.exe") ./cmd/user-client
+go build -trimpath -ldflags="$LdFlags" -o (Join-Path $BinDir "user-client.exe") ./cmd/user-client
 
 Write-Host "==> Building Linux (amd64 & arm64) binaries with standard Go..." -ForegroundColor Cyan
 $env:CGO_ENABLED = "0"
@@ -92,7 +122,7 @@ $env:CGO_ENABLED = "0"
 $env:GOOS = "windows"
 $env:GOARCH = "386"
 
-& $Win7GoExe build -trimpath -ldflags="$LdFlags -H=windowsgui" -o (Join-Path $BinDir "user-client-windows-386.exe") ./cmd/user-client
+& $Win7GoExe build -trimpath -ldflags="$LdFlags" -o (Join-Path $BinDir "user-client-windows-386.exe") ./cmd/user-client
 
 # Restore host env
 Remove-Item Env:\GOOS -ErrorAction SilentlyContinue

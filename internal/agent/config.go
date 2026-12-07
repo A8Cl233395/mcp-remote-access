@@ -6,11 +6,20 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 )
 
 type PersistentConfig struct {
-	UserKey   string `json:"user_key"`
-	MachineID string `json:"machine_id"`
+	UserKey            string `json:"user_key"`
+	MachineID          string `json:"machine_id"`
+	TempToken          string `json:"temp_token,omitempty"`
+	TempTokenExpiresAt int64  `json:"temp_token_expires_at,omitempty"`
+}
+
+// IsTempTokenValid reports whether token is non-empty and has not expired yet.
+func IsTempTokenValid(token string, expiresAt int64) bool {
+	return strings.TrimSpace(token) != "" && expiresAt > time.Now().Unix()
 }
 
 var configPathOverride string
@@ -46,8 +55,15 @@ func RemoveConfigFile() error {
 func LoadPersistentConfig() PersistentConfig {
 	var cfg PersistentConfig
 	data, err := os.ReadFile(ConfigFilePath())
-	if err == nil {
+	fileExisted := err == nil
+	if fileExisted {
 		_ = json.Unmarshal(data, &cfg)
+	}
+	cleanedExpired := false
+	if (cfg.TempToken != "" || cfg.TempTokenExpiresAt != 0) && !IsTempTokenValid(cfg.TempToken, cfg.TempTokenExpiresAt) {
+		cfg.TempToken = ""
+		cfg.TempTokenExpiresAt = 0
+		cleanedExpired = true
 	}
 	if cfg.MachineID == "" {
 		host, _ := os.Hostname()
@@ -58,7 +74,47 @@ func LoadPersistentConfig() PersistentConfig {
 		_, _ = rand.Read(b)
 		cfg.MachineID = host + "-" + hex.EncodeToString(b)
 	}
+	if fileExisted && cleanedExpired {
+		_ = SavePersistentConfig(cfg)
+	}
 	return cfg
+}
+
+// RefreshPersistentTempTokenExpiry updates temp_token_expires_at in user-client.json
+// only if the config file already exists and holds the same temporary token.
+func RefreshPersistentTempTokenExpiry(token string, expiresAt int64) {
+	token = strings.TrimSpace(token)
+	if token == "" || expiresAt <= 0 || !HasConfigFile() {
+		return
+	}
+	data, err := os.ReadFile(ConfigFilePath())
+	if err != nil {
+		return
+	}
+	var cfg PersistentConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return
+	}
+	if cfg.TempToken != token || cfg.TempTokenExpiresAt >= expiresAt {
+		return
+	}
+	cfg.TempTokenExpiresAt = expiresAt
+	_ = SavePersistentConfig(cfg)
+}
+
+// ClearPersistentTempToken clears only the temporary token slot in user-client.json
+// without touching the fixed UserKey slot or creating a file if none exists.
+func ClearPersistentTempToken() {
+	if !HasConfigFile() {
+		return
+	}
+	cfg := LoadPersistentConfig()
+	if cfg.TempToken == "" && cfg.TempTokenExpiresAt == 0 {
+		return
+	}
+	cfg.TempToken = ""
+	cfg.TempTokenExpiresAt = 0
+	_ = SavePersistentConfig(cfg)
 }
 
 func SavePersistentConfig(cfg PersistentConfig) error {

@@ -19,6 +19,7 @@ const (
 	DefaultListenAddr = ":20055"
 
 	StreamTypeListMachines  = "relay_list_machines"
+	StreamTypeOpenPairing   = "relay_open_pairing"
 	StreamTypeAgentRegister = "agent_register"
 	StreamTypeRPC           = "agent_rpc"
 	StreamTypeFileUpload    = "file_upload"
@@ -34,6 +35,15 @@ const (
 // DefaultServerAddr is the built-in relay server address used when -server is not specified via CLI.
 // Can also be set at compile time via -ldflags "-X mcp-remoteaccess/internal/protocol.DefaultServerAddr=..."
 var DefaultServerAddr = "127.0.0.1:20055"
+
+// TurnstileSiteKey enables Cloudflare Turnstile + WPS passwordless auth when non-empty.
+// Set at compile time via -ldflags "-X mcp-remoteaccess/internal/protocol.TurnstileSiteKey=..."
+var TurnstileSiteKey = ""
+
+// TurnstileVerifyURL optionally overrides the verification page URL (e.g. a Cloudflare Workers/Pages URL).
+// When empty, user-client constructs <runtime ServerAddr>/auth/turnstile.
+// Set at compile time via -ldflags "-X mcp-remoteaccess/internal/protocol.TurnstileVerifyURL=..."
+var TurnstileVerifyURL = ""
 
 func DefaultYamuxConfig() *yamux.Config {
 	cfg := yamux.DefaultConfig()
@@ -103,6 +113,18 @@ type TransferReceipt struct {
 	Bytes  int64  `json:"bytes"`
 	Files  int    `json:"files"`
 	SHA256 string `json:"sha256"`
+}
+
+type OpenPairingRequest struct {
+	MaxDevices    int `json:"max_devices"`
+	WindowMinutes int `json:"window_minutes"`
+}
+
+type OpenPairingResponse struct {
+	MaxDevices    int   `json:"max_devices"`
+	Remaining     int   `json:"remaining"`
+	WindowMinutes int   `json:"window_minutes"`
+	ExpiresAt     int64 `json:"expires_at"`
 }
 
 type RPCRequest struct {

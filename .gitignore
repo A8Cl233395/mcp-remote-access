@@ -6,6 +6,10 @@
 # Local build hooks
 post-build.*
 
+# Web frontend build artifacts
+web/node_modules/
+web/dist/
+
 # Compiled binaries and release artifacts
 /bin/
 /releases/

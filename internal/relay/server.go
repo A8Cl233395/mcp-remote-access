@@ -23,12 +23,16 @@ import (
 )
 
 type Config struct {
-	ListenAddr  string
-	UserKey     string
-	DevKey      string
-	ReleasesDir string
-	EnableMCP   bool
-	Logger      *log.Logger
+	ListenAddr              string
+	UserKey                 string
+	DevKey                  string
+	ReleasesDir             string
+	EnableMCP               bool
+	TurnstileSecret         string
+	TurnstileSiteKey        string
+	TurnstileVerifyEndpoint string
+	TurnstileHTTPClient     *http.Client
+	Logger                  *log.Logger
 }
 
 type AgentSession struct {
@@ -69,6 +73,11 @@ type cachedManifest struct {
 	sha256  string
 }
 
+type tempTokenState struct {
+	activeConns int
+	expiresAt   time.Time
+}
+
 type Server struct {
 	cfg           Config
 	upgrader      websocket.Upgrader
@@ -79,6 +88,13 @@ type Server struct {
 
 	mcpMu       sync.Mutex
 	mcpSessions map[string]*mcpSession
+
+	wpsMu        sync.Mutex
+	wpsExpiresAt time.Time
+	wpsRemaining int
+
+	tempTokenMu sync.Mutex
+	tempTokens  map[string]*tempTokenState
 }
 
 func NewServer(cfg Config) *Server {
@@ -98,6 +114,7 @@ func NewServer(cfg Config) *Server {
 		agents:        make(map[string]*AgentSession),
 		manifestCache: make(map[string]cachedManifest),
 		mcpSessions:   make(map[string]*mcpSession),
+		tempTokens:    make(map[string]*tempTokenState),
 	}
 }
 
@@ -112,6 +129,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/update/binary", s.handleUpdateBinary)
 	mux.HandleFunc("/ws/user", s.handleWSUser)
 	mux.HandleFunc("/ws/dev", s.handleWSDev)
+	mux.HandleFunc("/auth/turnstile", s.handleTurnstilePage)
+	mux.HandleFunc("/auth/turnstile/exchange", s.withCORS(s.handleTurnstileExchange))
 
 	if s.cfg.EnableMCP {
 		// Server-side MCP endpoints (Streamable HTTP + Legacy HTTP+SSE)
@@ -132,12 +151,27 @@ func (s *Server) Handler() http.Handler {
 	return s.withHTTPLogging(mux)
 }
 
-func (s *Server) checkUserAuth(r *http.Request) bool {
+func (s *Server) extractUserKey(r *http.Request) string {
 	key := r.Header.Get(protocol.HeaderUserKey)
 	if key == "" {
 		key = r.URL.Query().Get("key")
 	}
-	return s.cfg.UserKey != "" && subtle.ConstantTimeCompare([]byte(key), []byte(s.cfg.UserKey)) == 1
+	return key
+}
+
+func (s *Server) isFixedUserKey(key string) bool {
+	return key != "" && s.cfg.UserKey != "" && subtle.ConstantTimeCompare([]byte(key), []byte(s.cfg.UserKey)) == 1
+}
+
+func (s *Server) checkUserAuth(r *http.Request) bool {
+	key := s.extractUserKey(r)
+	if key == "" {
+		return false
+	}
+	if s.isFixedUserKey(key) {
+		return true
+	}
+	return s.validateTempToken(key)
 }
 
 func (s *Server) checkDevAuth(r *http.Request) bool {
@@ -268,9 +302,17 @@ func (s *Server) handleUpdateBinary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWSUser(w http.ResponseWriter, r *http.Request) {
-	if !s.checkUserAuth(r) {
+	key := s.extractUserKey(r)
+	if key == "" {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
+	}
+	if !s.isFixedUserKey(key) {
+		if !s.acquireTempTokenSession(key) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		defer s.releaseTempTokenSession(key)
 	}
 	ws, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -471,6 +513,36 @@ func (s *Server) handleDevStream(devRaw io.ReadWriteCloser) {
 	if hdr.StreamType == protocol.StreamTypeListMachines {
 		machines := s.listMachines()
 		data, _ := json.Marshal(machines)
+		_ = protocol.WriteLineJSON(devStream, protocol.StreamAck{
+			OK:   true,
+			Data: data,
+		})
+		_ = devStream.Close()
+		return
+	}
+
+	if hdr.StreamType == protocol.StreamTypeOpenPairing {
+		var req protocol.OpenPairingRequest
+		if len(hdr.Payload) > 0 {
+			if err := json.Unmarshal(hdr.Payload, &req); err != nil {
+				_ = protocol.WriteLineJSON(devStream, protocol.StreamAck{
+					OK:    false,
+					Error: fmt.Sprintf("invalid open_pairing payload: %v", err),
+				})
+				_ = devStream.Close()
+				return
+			}
+		}
+		res, err := s.OpenPairing(req.MaxDevices, req.WindowMinutes)
+		if err != nil {
+			_ = protocol.WriteLineJSON(devStream, protocol.StreamAck{
+				OK:    false,
+				Error: err.Error(),
+			})
+			_ = devStream.Close()
+			return
+		}
+		data, _ := json.Marshal(res)
 		_ = protocol.WriteLineJSON(devStream, protocol.StreamAck{
 			OK:   true,
 			Data: data,

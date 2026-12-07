@@ -62,19 +62,26 @@ func IsFatalError(err error) bool {
 	return errors.As(err, &fe)
 }
 
-const ClientVersion = "1.0.0"
+const (
+	ClientVersion       = "1.0.0"
+	tempTokenOfflineTTL = 24 * time.Hour
+)
 
 type ClientOptions struct {
-	ServerAddr string
-	UserKey    string
-	MachineID  string
-	Shell      string
-	Workdir    string
-	AutoUpdate bool
-	Insecure   bool
-	NoProxy    bool
-	OnStatus   func(status string)
-	Logger     *log.Logger
+	ServerAddr         string
+	UserKey            string
+	TempToken          string
+	TempTokenExpiresAt int64
+	UseTempToken       bool
+	MachineID          string
+	Shell              string
+	Workdir            string
+	AutoUpdate         bool
+	Insecure           bool
+	NoProxy            bool
+	OnStatus           func(status string)
+	OnTempTokenExpired func()
+	Logger             *log.Logger
 }
 
 type Client struct {
@@ -190,6 +197,7 @@ func (c *Client) Close() {
 func (c *Client) SetUserKey(userKey string) {
 	c.mu.Lock()
 	c.opts.UserKey = userKey
+	c.opts.UseTempToken = false
 	c.mu.Unlock()
 }
 
@@ -197,6 +205,65 @@ func (c *Client) GetUserKey() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.opts.UserKey
+}
+
+func (c *Client) SetTempToken(token string, expiresAt int64) {
+	c.mu.Lock()
+	c.opts.TempToken = token
+	c.opts.TempTokenExpiresAt = expiresAt
+	c.opts.UseTempToken = true
+	c.mu.Unlock()
+}
+
+func (c *Client) GetTempToken() (string, int64) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.opts.TempToken, c.opts.TempTokenExpiresAt
+}
+
+func (c *Client) IsUsingTempToken() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.opts.UseTempToken
+}
+
+func (c *Client) GetActiveKey() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.opts.UseTempToken {
+		return c.opts.TempToken
+	}
+	return c.opts.UserKey
+}
+
+func (c *Client) refreshTempTokenExpiry() {
+	c.mu.Lock()
+	if !c.opts.UseTempToken || strings.TrimSpace(c.opts.TempToken) == "" {
+		c.mu.Unlock()
+		return
+	}
+	tok := c.opts.TempToken
+	newExp := time.Now().Add(tempTokenOfflineTTL).Unix()
+	if newExp > c.opts.TempTokenExpiresAt {
+		c.opts.TempTokenExpiresAt = newExp
+	}
+	c.mu.Unlock()
+	RefreshPersistentTempTokenExpiry(tok, newExp)
+}
+
+func (c *Client) handleTempTokenExpired() *FatalError {
+	c.mu.Lock()
+	c.opts.TempToken = ""
+	c.opts.TempTokenExpiresAt = 0
+	c.opts.UseTempToken = false
+	cb := c.opts.OnTempTokenExpired
+	c.mu.Unlock()
+
+	ClearPersistentTempToken()
+	if cb != nil {
+		cb()
+	}
+	return &FatalError{Reason: "temporary auth token expired or revoked (server may have restarted); please re-authenticate"}
 }
 
 func (c *Client) setStatus(msg string) {
@@ -301,15 +368,33 @@ func (c *Client) Run(ctx context.Context) error {
 
 		if c.opts.AutoUpdate {
 			info := c.GetMachineInfo()
-			if updErr := SelfUpdateAndRestartWithState(RestartState{
-				ServerAddr: c.opts.ServerAddr,
-				UserKey:    c.GetUserKey(),
-				MachineID:  info.MachineID,
-				Shell:      info.Shell,
-				Workdir:    info.Workdir,
-				Insecure:   c.opts.Insecure,
-				NoProxy:    c.opts.NoProxy,
+			tempTok, tempExp := c.GetTempToken()
+			usingTemp := c.IsUsingTempToken()
+			if usingTemp && !IsTempTokenValid(tempTok, tempExp) {
+				fatalErr := c.handleTempTokenExpired()
+				c.setStatus(fmt.Sprintf("Error: %v", fatalErr))
+				return fatalErr
+			}
+			if updErr := SelfUpdateAndRestartWithContext(ctx, RestartState{
+				ServerAddr:         c.opts.ServerAddr,
+				UserKey:            c.GetUserKey(),
+				TempToken:          tempTok,
+				TempTokenExpiresAt: tempExp,
+				UsingTempToken:     usingTemp,
+				MachineID:          info.MachineID,
+				Shell:              info.Shell,
+				Workdir:            info.Workdir,
+				Insecure:           c.opts.Insecure,
+				NoProxy:            c.opts.NoProxy,
 			}, c.opts.OnStatus); updErr != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if usingTemp && strings.Contains(updErr.Error(), "status 401") {
+					fatalErr := c.handleTempTokenExpired()
+					c.setStatus(fmt.Sprintf("Error: %v", fatalErr))
+					return fatalErr
+				}
 				if fatalErr := classifyUpdateError(updErr); fatalErr != nil {
 					c.setStatus(fmt.Sprintf("Error: %v", fatalErr))
 					return fatalErr
@@ -364,8 +449,16 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 			return u, err
 		}
 	}
+	usingTemp := c.IsUsingTempToken()
+	if usingTemp {
+		tempTok, tempExp := c.GetTempToken()
+		if !IsTempTokenValid(tempTok, tempExp) {
+			return c.handleTempTokenExpired()
+		}
+	}
+
 	headers := http.Header{}
-	headers.Set(protocol.HeaderUserKey, c.GetUserKey())
+	headers.Set(protocol.HeaderUserKey, c.GetActiveKey())
 
 	ws, resp, err := dialer.DialContext(ctx, wsURL, headers)
 	if err != nil && c.opts.Insecure && strings.HasPrefix(wsURL, "wss://") {
@@ -389,6 +482,9 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
+		if usingTemp && resp != nil && resp.StatusCode == http.StatusUnauthorized {
+			return c.handleTempTokenExpired()
+		}
 		return classifyDialError(err, resp)
 	}
 
@@ -404,11 +500,24 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	c.mu.Unlock()
 	defer func() {
 		_ = session.Close()
+		_ = wsConn.Close()
 		c.mu.Lock()
 		if c.session == session {
 			c.session = nil
 		}
 		c.mu.Unlock()
+	}()
+
+	// Close session and underlying WebSocket immediately if ctx is canceled (including during registration handshake).
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = session.Close()
+			_ = wsConn.Close()
+		case <-stopCh:
+		}
 	}()
 
 	// Send initial registration stream
@@ -443,18 +552,28 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	c.wakeLock.Acquire()
 	defer c.wakeLock.Release()
 
+	// Temporary tokens stay valid while online and expire 24h after going offline.
+	if usingTemp {
+		c.refreshTempTokenExpiry()
+		defer c.refreshTempTokenExpiry()
+	}
+
 	c.setStatus(fmt.Sprintf("Connected as %s (%s/%s, shell=%s)", info.MachineID, info.OS, info.Arch, info.Shell))
 
-	// Close session if ctx is canceled
-	stopCh := make(chan struct{})
-	defer close(stopCh)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = session.Close()
-		case <-stopCh:
-		}
-	}()
+	if usingTemp {
+		go func() {
+			ticker := time.NewTicker(time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					c.refreshTempTokenExpiry()
+				case <-stopCh:
+					return
+				}
+			}
+		}()
+	}
 
 	for {
 		stream, err := session.AcceptStream()

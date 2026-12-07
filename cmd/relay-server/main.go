@@ -19,6 +19,7 @@ func main() {
 	tlsKey := flag.String("tls-key", envOrDefault("RELAY_TLS_KEY", ""), "Path to SSL/TLS private key PEM file (e.g. privkey.pem)")
 	insecure := flag.Bool("insecure", envOrDefault("RELAY_INSECURE", "") == "1", "Allow running without a formal SSL certificate (uses self-signed TLS and accepts plain HTTP/WS)")
 	enableMCP := flag.Bool("mcp", envOrDefault("RELAY_ENABLE_MCP", "") == "1", "Expose server-side HTTP/SSE MCP endpoints (/mcp, /sse) and OAuth shim")
+	turnstileSecret := flag.String("turnstile-secret", envOrDefault("RELAY_TURNSTILE_SECRET", ""), "Cloudflare Turnstile secret key (enables WPS passwordless auth when non-empty)")
 	flag.Parse()
 
 	if err := os.MkdirAll(*releasesDir, 0755); err != nil {
@@ -35,11 +36,12 @@ func main() {
 	}
 
 	srv := relay.NewServer(relay.Config{
-		ListenAddr:  *addr,
-		UserKey:     *userKey,
-		DevKey:      *devKey,
-		ReleasesDir: *releasesDir,
-		EnableMCP:   *enableMCP,
+		ListenAddr:      *addr,
+		UserKey:         *userKey,
+		DevKey:          *devKey,
+		ReleasesDir:     *releasesDir,
+		EnableMCP:       *enableMCP,
+		TurnstileSecret: *turnstileSecret,
 	})
 
 	ln, err := net.Listen("tcp", *addr)
