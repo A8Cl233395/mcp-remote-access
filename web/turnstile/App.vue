@@ -33,7 +33,8 @@ const statusText = ref('请完成下方人机验证以获取 24 小时临时访�
 const errorText = ref(relayCfg.error || '')
 const submitting = ref(false)
 const issuedToken = ref('')
-const copiedText = ref('')
+const copied = ref(false)
+const copyError = ref('')
 const tokenEl = ref<HTMLTextAreaElement | null>(null)
 let widgetId: string | undefined
 
@@ -102,6 +103,7 @@ async function submitExchange(token: string) {
 
 async function copyToken() {
   if (!issuedToken.value) return
+  copyError.value = ''
   tokenEl.value?.focus()
   tokenEl.value?.select()
   try {
@@ -110,13 +112,14 @@ async function copyToken() {
     } else {
       document.execCommand('copy')
     }
-    copiedText.value = '已复制'
+    copied.value = true
   } catch {
     try {
       document.execCommand('copy')
-      copiedText.value = '已复制'
+      copied.value = true
     } catch {
-      copiedText.value = '请手动全选复制'
+      copied.value = false
+      copyError.value = '自动复制失败，请手动全选上方令牌复制。'
     }
   }
 }
@@ -193,6 +196,10 @@ onMounted(async () => {
           {{ statusText }}
         </div>
 
+        <div v-if="!issuedToken && !relayCfg.error && hasValidParams && siteKey" class="notice warn">
+          请等待放行免密验证后再进行验证，如果你不知道是否已经放行请勿点击。
+        </div>
+
         <div v-if="issuedToken" class="token-wrap">
           <textarea
             ref="tokenEl"
@@ -202,10 +209,35 @@ onMounted(async () => {
             :value="issuedToken"
             @click="($event.target as HTMLTextAreaElement).select()"
           ></textarea>
-          <div class="copy-row">
-            <button type="button" class="btn-primary btn-inline" @click="copyToken">复制令牌</button>
-            <span v-if="copiedText" class="copy-hint">{{ copiedText }}</span>
-          </div>
+          <button type="button" class="btn-primary btn-copy" :class="{ copied }" @click="copyToken">
+            <svg
+              v-if="copied"
+              class="btn-icon"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="square"
+              stroke-linejoin="miter"
+              aria-hidden="true"
+            >
+              <path d="M3 8.5 6.5 12 13 4.5" />
+            </svg>
+            <svg
+              v-else
+              class="btn-icon"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.4"
+              aria-hidden="true"
+            >
+              <rect x="5.5" y="5.5" width="8" height="8" />
+              <path d="M10.5 5.5V2.5h-8v8h3" />
+            </svg>
+            <span>{{ copied ? '已复制' : '复制令牌' }}</span>
+          </button>
+          <div v-if="copyError" class="copy-err">{{ copyError }}</div>
         </div>
 
         <div v-else-if="!relayCfg.error && hasValidParams && siteKey" class="widget-wrap">
@@ -245,6 +277,9 @@ onMounted(async () => {
   --error-fg: #c53030;
   --error-border: #f85149;
   --error-bg: #fef2f2;
+  --warn-fg: #8f5c00;
+  --warn-border: #bf8803;
+  --warn-bg: #fff8e6;
   --ok-fg: #107c10;
 }
 
@@ -264,6 +299,9 @@ onMounted(async () => {
     --error-fg: #f85149;
     --error-border: #f85149;
     --error-bg: #2a1819;
+    --warn-fg: #e5c07b;
+    --warn-border: #cca700;
+    --warn-bg: #2b2416;
     --ok-fg: #3fb950;
   }
 }
@@ -361,6 +399,12 @@ h1 {
   color: var(--ok-fg);
 }
 
+.notice.warn {
+  border-left-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
 .token-wrap {
   display: flex;
   flex-direction: column;
@@ -381,19 +425,32 @@ h1 {
   outline: none;
 }
 
-.copy-row {
-  display: flex;
+.btn-copy {
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
+  gap: 6px;
 }
 
-.btn-inline {
-  width: auto;
+.btn-copy.copied {
+  background: var(--ok-fg);
+  border-color: var(--ok-fg);
 }
 
-.copy-hint {
+.btn-copy.copied:hover {
+  background: var(--ok-fg);
+  border-color: var(--ok-fg);
+}
+
+.btn-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.copy-err {
   font-size: 12px;
-  color: var(--ok-fg);
+  color: var(--error-fg);
 }
 
 .widget-wrap {

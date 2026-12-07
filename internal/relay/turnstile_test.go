@@ -15,36 +15,6 @@ import (
 	"mcp-remoteaccess/internal/protocol"
 )
 
-func TestValidateLoopbackRedirectURI(t *testing.T) {
-	valid := []string{
-		"http://127.0.0.1:12345/callback",
-		"http://localhost:8080/cb",
-		"http://LOCALHOST:1/a/b?x=1",
-	}
-	for _, raw := range valid {
-		if _, err := ValidateLoopbackRedirectURI(raw); err != nil {
-			t.Fatalf("expected valid redirect_uri %q, got error: %v", raw, err)
-		}
-	}
-
-	invalid := []string{
-		"",
-		"https://127.0.0.1:8080/callback",
-		"http://127.0.0.1/callback",
-		"http://localhost/callback",
-		"http://evil.com:8080/callback",
-		"http://127.0.0.1@evil.com:8080/callback",
-		"http://127.0.0.1.evil.com:8080/callback",
-		"javascript:alert(1)",
-		"http://127.0.0.1:99999/callback",
-	}
-	for _, raw := range invalid {
-		if _, err := ValidateLoopbackRedirectURI(raw); err == nil {
-			t.Fatalf("expected invalid redirect_uri %q to be rejected", raw)
-		}
-	}
-}
-
 func TestOpenPairingLimitsAndDisabled(t *testing.T) {
 	disabledSrv := NewServer(Config{
 		UserKey: "u-key",
@@ -157,14 +127,7 @@ func TestTurnstileExchangeAtomicOrderIPAndTempToken(t *testing.T) {
 		return rec
 	}
 
-	// 1. Open redirect attempt on GET /auth/turnstile must be blocked
-	recEvil := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(recEvil, httptest.NewRequest(http.MethodGet, "/auth/turnstile?redirect_uri=http://evil.com:8080/steal&state=st1", nil))
-	if recEvil.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for open redirect attempt on /auth/turnstile, got %d", recEvil.Code)
-	}
-
-	// 2. Failed siteverify must NOT consume the 1 remaining WPS slot
+	// 1. Failed siteverify must NOT consume the 1 remaining WPS slot
 	allowVerify = false
 	recBadCF := postExchange("bad-cf-token", "203.0.113.10", "198.51.100.2, 10.0.0.1")
 	if recBadCF.Code != http.StatusForbidden {

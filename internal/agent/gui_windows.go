@@ -4,7 +4,6 @@ package agent
 
 import (
 	"context"
-	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -42,11 +41,7 @@ var (
 	procGetConsoleWindow      = kernel32.NewProc("GetConsoleWindow")
 	procGetConsoleProcessList = kernel32.NewProc("GetConsoleProcessList")
 	procFreeConsole           = kernel32.NewProc("FreeConsole")
-	procAttachConsole         = kernel32.NewProc("AttachConsole")
 	procSetConsoleCtrlHandler = kernel32.NewProc("SetConsoleCtrlHandler")
-	procGetStdHandle          = kernel32.NewProc("GetStdHandle")
-	procSetStdHandle          = kernel32.NewProc("SetStdHandle")
-	procGetFileType           = kernel32.NewProc("GetFileType")
 	procCreateActCtxW         = kernel32.NewProc("CreateActCtxW")
 	procActivateActCtx   = kernel32.NewProc("ActivateActCtx")
 	procGetStockObject   = gdi32.NewProc("GetStockObject")
@@ -56,70 +51,11 @@ var (
 	procSetTextColor     = gdi32.NewProc("SetTextColor")
 )
 
-const (
-	attachParentProcess = ^uintptr(0) // (DWORD)-1
-	swHide              = 0
+const swHide = 0
 
-	stdInputHandle  = ^uintptr(10 - 1) // (DWORD)-10
-	stdOutputHandle = ^uintptr(11 - 1) // (DWORD)-11
-	stdErrorHandle  = ^uintptr(12 - 1) // (DWORD)-12
-	fileTypeDisk    = 1
-	fileTypePipe    = 3
-)
-
-var cliConsoleOnce sync.Once
-
-// isRedirectedStdHandle reports whether stdHandle points to a real redirected file or pipe
-// (e.g. "> log.txt", "| Out-Host", SSH, Git Bash, or CI). Unattached inherited console handles
-// report FILE_TYPE_CHAR (2) in PowerShell 7 / Windows Terminal even when GetConsoleWindow() == 0,
-// so FILE_TYPE_CHAR must NOT be treated as redirected.
-func isRedirectedStdHandle(stdHandle uintptr) bool {
-	h, _, _ := procGetStdHandle.Call(stdHandle)
-	if h == 0 || h == ^uintptr(0) {
-		return false
-	}
-	ft, _, _ := procGetFileType.Call(h)
-	return ft == fileTypeDisk || ft == fileTypePipe
-}
-
-func bindConsoleStdio() {
-	if !isRedirectedStdHandle(stdInputHandle) {
-		if f, err := os.OpenFile("CONIN$", os.O_RDWR, 0); err == nil {
-			os.Stdin = f
-			_, _, _ = procSetStdHandle.Call(stdInputHandle, f.Fd())
-		}
-	}
-	if !isRedirectedStdHandle(stdOutputHandle) || !isRedirectedStdHandle(stdErrorHandle) {
-		if f, err := os.OpenFile("CONOUT$", os.O_RDWR, 0); err == nil {
-			if !isRedirectedStdHandle(stdOutputHandle) {
-				os.Stdout = f
-				_, _, _ = procSetStdHandle.Call(stdOutputHandle, f.Fd())
-			}
-			if !isRedirectedStdHandle(stdErrorHandle) {
-				os.Stderr = f
-				_, _, _ = procSetStdHandle.Call(stdErrorHandle, f.Fd())
-			}
-		}
-	}
-	// Ensure Ctrl+C is not ignored on the console (e.g. if inherited from CREATE_NEW_PROCESS_GROUP).
-	_, _, _ = procSetConsoleCtrlHandler.Call(0, 0)
-}
-
-// EnsureCLIConsole ensures CLI mode has Ctrl+C enabled on its console, and falls back to
-// AttachConsole if the binary was manually built with -H=windowsgui.
+// EnsureCLIConsole ensures Ctrl+C is not ignored on the console (e.g. if inherited from CREATE_NEW_PROCESS_GROUP).
 func EnsureCLIConsole() {
-	cliConsoleOnce.Do(func() {
-		if hConsole, _, _ := procGetConsoleWindow.Call(); hConsole != 0 {
-			_, _, _ = procSetConsoleCtrlHandler.Call(0, 0)
-			return
-		}
-		if isRedirectedStdHandle(stdOutputHandle) && isRedirectedStdHandle(stdErrorHandle) {
-			return
-		}
-		if r, _, _ := procAttachConsole.Call(attachParentProcess); r != 0 {
-			bindConsoleStdio()
-		}
-	})
+	_, _, _ = procSetConsoleCtrlHandler.Call(0, 0)
 }
 
 // hideConsoleWindow hides and detaches the console window when entering GUI mode,

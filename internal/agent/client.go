@@ -375,7 +375,7 @@ func (c *Client) Run(ctx context.Context) error {
 				c.setStatus(fmt.Sprintf("Error: %v", fatalErr))
 				return fatalErr
 			}
-			if updErr := SelfUpdateAndRestartWithContext(ctx, RestartState{
+			if updErr := SelfUpdateAndRestart(ctx, RestartState{
 				ServerAddr:         c.opts.ServerAddr,
 				UserKey:            c.GetUserKey(),
 				TempToken:          tempTok,

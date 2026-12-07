@@ -646,7 +646,7 @@ func TestEndToEndAllToolsAndAutoUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	updated, err := agent.CheckAndDownloadUpdate(httpSrv.URL, userKey, ancientExe, runtime.GOOS, runtime.GOARCH)
+	updated, err := agent.CheckAndDownloadUpdate(context.Background(), httpSrv.URL, userKey, ancientExe, runtime.GOOS, runtime.GOARCH, false, false, nil)
 	if err != nil {
 		t.Fatalf("CheckAndDownloadUpdate failed: %v", err)
 	}

@@ -116,19 +116,7 @@ func NormalizeWSURLWithInsecure(serverAddr, wsPath string, insecure bool) (strin
 	return u.String(), nil
 }
 
-func CheckAndDownloadUpdate(serverAddr, userKey, targetExePath, goos, goarch string) (bool, error) {
-	return CheckAndDownloadUpdateWithInsecure(serverAddr, userKey, targetExePath, goos, goarch, false)
-}
-
-func CheckAndDownloadUpdateWithInsecure(serverAddr, userKey, targetExePath, goos, goarch string, insecure bool) (bool, error) {
-	return checkAndDownloadUpdateWithStatus(context.Background(), serverAddr, userKey, targetExePath, goos, goarch, insecure, false, nil)
-}
-
-func CheckAndDownloadUpdateWithOptions(serverAddr, userKey, targetExePath, goos, goarch string, insecure, noProxy bool) (bool, error) {
-	return checkAndDownloadUpdateWithStatus(context.Background(), serverAddr, userKey, targetExePath, goos, goarch, insecure, noProxy, nil)
-}
-
-func checkAndDownloadUpdateWithStatus(ctx context.Context, serverAddr, userKey, targetExePath, goos, goarch string, insecure, noProxy bool, onStatus func(string)) (bool, error) {
+func CheckAndDownloadUpdate(ctx context.Context, serverAddr, userKey, targetExePath, goos, goarch string, insecure, noProxy bool, onStatus func(string)) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -303,19 +291,7 @@ func buildHandoffEnv(base []string, state RestartState) []string {
 	return env
 }
 
-func SelfUpdateAndRestart(serverAddr, userKey string, insecure bool, onStatus func(string)) error {
-	return SelfUpdateAndRestartWithState(RestartState{
-		ServerAddr: serverAddr,
-		UserKey:    userKey,
-		Insecure:   insecure,
-	}, onStatus)
-}
-
-func SelfUpdateAndRestartWithState(state RestartState, onStatus func(string)) error {
-	return SelfUpdateAndRestartWithContext(context.Background(), state, onStatus)
-}
-
-func SelfUpdateAndRestartWithContext(ctx context.Context, state RestartState, onStatus func(string)) error {
+func SelfUpdateAndRestart(ctx context.Context, state RestartState, onStatus func(string)) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -324,7 +300,7 @@ func SelfUpdateAndRestartWithContext(ctx context.Context, state RestartState, on
 	if state.UsingTempToken && strings.TrimSpace(state.TempToken) != "" {
 		authKey = state.TempToken
 	}
-	updated, err := checkAndDownloadUpdateWithStatus(ctx, state.ServerAddr, authKey, exe, runtime.GOOS, runtime.GOARCH, state.Insecure, state.NoProxy, onStatus)
+	updated, err := CheckAndDownloadUpdate(ctx, state.ServerAddr, authKey, exe, runtime.GOOS, runtime.GOARCH, state.Insecure, state.NoProxy, onStatus)
 	if err != nil {
 		return err
 	}

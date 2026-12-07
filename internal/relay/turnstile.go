@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -172,38 +171,6 @@ func (s *Server) releaseTempTokenSession(token string) {
 	}
 }
 
-// ValidateLoopbackRedirectURI strictly allows only http://127.0.0.1:<port>/... or http://localhost:<port>/...
-// to prevent Open Redirect / token phishing.
-func ValidateLoopbackRedirectURI(raw string) (*url.URL, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil, fmt.Errorf("missing redirect_uri")
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return nil, fmt.Errorf("invalid redirect_uri")
-	}
-	if u.Scheme != "http" {
-		return nil, fmt.Errorf("redirect_uri must use http scheme")
-	}
-	if u.User != nil {
-		return nil, fmt.Errorf("redirect_uri must not contain userinfo")
-	}
-	host := strings.ToLower(u.Hostname())
-	if host != "127.0.0.1" && host != "localhost" {
-		return nil, fmt.Errorf("redirect_uri host must be 127.0.0.1 or localhost")
-	}
-	portStr := u.Port()
-	if portStr == "" {
-		return nil, fmt.Errorf("redirect_uri must specify an explicit port")
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port < 1 || port > 65535 {
-		return nil, fmt.Errorf("redirect_uri port is invalid")
-	}
-	return u, nil
-}
-
 // ExtractClientIP prioritizes CF-Connecting-IP (Cloudflare Proxy), then X-Forwarded-For, then RemoteAddr.
 func ExtractClientIP(r *http.Request) string {
 	if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
@@ -270,15 +237,7 @@ func renderTurnstileHTML(cfg map[string]any) string {
 	return inject + turnstilePageHTML
 }
 
-func (s *Server) writeTurnstileError(w http.ResponseWriter, r *http.Request, status int, msg string) {
-	accept := strings.ToLower(r.Header.Get("Accept"))
-	if strings.Contains(accept, "application/json") && !strings.Contains(accept, "text/html") {
-		writeJSON(w, status, map[string]any{
-			"ok":    false,
-			"error": msg,
-		})
-		return
-	}
+func writeTurnstilePageError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
@@ -293,26 +252,13 @@ func (s *Server) handleTurnstilePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.turnstileEnabled() {
-		s.writeTurnstileError(w, r, http.StatusForbidden, "服务端未启用 Turnstile 免密认证（未配置 -turnstile-secret）。")
+		writeTurnstilePageError(w, http.StatusForbidden, "服务端未启用 Turnstile 免密认证（未配置 -turnstile-secret）。")
 		return
 	}
 	siteKey := s.turnstileSiteKey()
 	if siteKey == "" {
-		s.writeTurnstileError(w, r, http.StatusForbidden, "服务端未嵌入 Turnstile Site Key，无法提供自托管验证页。")
+		writeTurnstilePageError(w, http.StatusForbidden, "服务端未嵌入 Turnstile Site Key，无法提供自托管验证页。")
 		return
-	}
-
-	redirectURI := strings.TrimSpace(r.URL.Query().Get("redirect_uri"))
-	state := strings.TrimSpace(r.URL.Query().Get("state"))
-	if redirectURI != "" || state != "" {
-		if _, err := ValidateLoopbackRedirectURI(redirectURI); err != nil {
-			s.writeTurnstileError(w, r, http.StatusBadRequest, fmt.Sprintf("无效的回调地址：%v", err))
-			return
-		}
-		if state == "" {
-			s.writeTurnstileError(w, r, http.StatusBadRequest, "缺少 state 参数，请从客户端重新发起免密认证。")
-			return
-		}
 	}
 
 	// Intentionally render Turnstile even when WPS window is closed, so external callers cannot probe window state;
@@ -344,30 +290,14 @@ func (s *Server) handleTurnstileExchange(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var cfToken string
-	ct := strings.ToLower(r.Header.Get("Content-Type"))
-	if strings.Contains(ct, "application/json") {
-		var body struct {
-			CFToken string `json:"cf-turnstile-response"`
-			Token   string `json:"token"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&body); err != nil {
-			writeTurnstileJSONError(w, http.StatusBadRequest, "请求格式错误。")
-			return
-		}
-		cfToken = strings.TrimSpace(body.CFToken)
-		if cfToken == "" {
-			cfToken = strings.TrimSpace(body.Token)
-		}
-	} else {
-		r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
-		if err := r.ParseForm(); err != nil {
-			writeTurnstileJSONError(w, http.StatusBadRequest, "表单解析失败。")
-			return
-		}
-		cfToken = strings.TrimSpace(r.FormValue("cf-turnstile-response"))
+	var body struct {
+		CFToken string `json:"cf-turnstile-response"`
 	}
-
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&body); err != nil {
+		writeTurnstileJSONError(w, http.StatusBadRequest, "请求格式错误。")
+		return
+	}
+	cfToken := strings.TrimSpace(body.CFToken)
 	if cfToken == "" {
 		writeTurnstileJSONError(w, http.StatusBadRequest, "缺少 Turnstile 验证凭证，请重试。")
 		return

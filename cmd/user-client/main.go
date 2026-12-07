@@ -13,10 +13,7 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 {
-		agent.EnsureCLIConsole()
-		flag.CommandLine.SetOutput(os.Stderr)
-	}
+	flag.CommandLine.SetOutput(os.Stderr)
 	saved := agent.LoadPersistentConfig()
 	handoff := agent.ConsumeRestartState()
 

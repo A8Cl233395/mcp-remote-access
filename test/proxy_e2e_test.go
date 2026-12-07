@@ -211,7 +211,7 @@ func TestProxyEndToEndHTTPConnectAndSOCKS5(t *testing.T) {
 		if err := os.WriteFile(fakeExe, []byte("old-binary"), 0755); err != nil {
 			t.Fatalf("write fake exe: %v", err)
 		}
-		updated, err := agent.CheckAndDownloadUpdateWithInsecure(virtualTarget, userKey, fakeExe, runtime.GOOS, runtime.GOARCH, true)
+		updated, err := agent.CheckAndDownloadUpdate(context.Background(), virtualTarget, userKey, fakeExe, runtime.GOOS, runtime.GOARCH, true, false, nil)
 		if err != nil {
 			t.Fatalf("CheckAndDownloadUpdate through HTTP proxy failed: %v", err)
 		}
@@ -332,7 +332,7 @@ func TestProxyEndToEndHTTPConnectAndSOCKS5(t *testing.T) {
 		if err := os.WriteFile(fakeExe, []byte("old-binary"), 0755); err != nil {
 			t.Fatalf("write fake exe: %v", err)
 		}
-		if _, err := agent.CheckAndDownloadUpdateWithOptions(virtualTarget, userKey, fakeExe, runtime.GOOS, runtime.GOARCH, true, true); err == nil {
+		if _, err := agent.CheckAndDownloadUpdate(context.Background(), virtualTarget, userKey, fakeExe, runtime.GOOS, runtime.GOARCH, true, true, nil); err == nil {
 			t.Fatalf("expected updater with NoProxy=true to bypass proxy and fail resolving %s", virtualTarget)
 		}
 
@@ -352,7 +352,7 @@ func TestProxyEndToEndHTTPConnectAndSOCKS5(t *testing.T) {
 		}
 
 		// 2. Direct connection with NoProxy=true succeeds end-to-end without touching the proxy.
-		if updated, err := agent.CheckAndDownloadUpdateWithOptions(relayAddr, userKey, fakeExe, runtime.GOOS, runtime.GOARCH, true, true); err != nil || updated {
+		if updated, err := agent.CheckAndDownloadUpdate(context.Background(), relayAddr, userKey, fakeExe, runtime.GOOS, runtime.GOARCH, true, true, nil); err != nil || updated {
 			t.Fatalf("direct updater with NoProxy=true failed: updated=%v err=%v", updated, err)
 		}
 
