@@ -71,6 +71,7 @@ func hideConsoleWindow() {
 	if count <= 1 {
 		_, _, _ = procShowWindow.Call(hConsole, swHide)
 		_, _, _ = procFreeConsole.Call()
+		detachInvalidStdHandlesToNull()
 	}
 }
 

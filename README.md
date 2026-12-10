@@ -175,7 +175,7 @@ go build -trimpath -ldflags="-s -w -X mcp-remoteaccess/internal/protocol.Default
   - **Streamable HTTP**：`https://example.com:20055/mcp`
   - **Legacy HTTP+SSE**：`https://example.com:20055/sse`（消息投递至 `/messages`）
   - **鉴权方式**：支持 `X-Dev-Key: <dev-key>`、`Authorization: Bearer <dev-key>`、`?key=<dev-key>`，或使用内置 OAuth 2.0 端点（`/.well-known/oauth-protected-resource`、`/.well-known/oauth-authorization-server`、`/oauth/authorize`、`/oauth/token`，`client_secret` 校验 `-dev-key`）。
-  - **工具范围差异**：服务端 MCP 模式仅暴露纯远程控制工具（12 个基础远程工具 + 启用 Turnstile 时的 `open_pairing`）；涉及本地磁盘与本地端口的 `upload`、`download`、`forwarding` 需通过本地 `dev-client` 使用。与 `dev-client` 一致，所有远程工具均作用于当前会话通过 `switch_machine` 选中的目标机。
+  - **工具范围差异**：服务端 MCP 模式仅暴露纯远程控制工具（10 个基础远程工具 + 启用 Turnstile 时的 `open_pairing`）；涉及本地磁盘与本地端口的 `upload`、`download`、`forwarding` 需通过本地 `dev-client` 使用。与 `dev-client` 一致，所有远程工具均作用于当前会话通过 `switch_machine` 选中的目标机。
 
 - **可选：启用 Turnstile + WPS 限时免密认证**：
   无需将固定 `-user-key` 发给临时协助的用户，通过 MCP 工具按需开启一个限时、限设备数的内存配对窗口，用户点击客户端 **Quick Auth** 完成 Cloudflare Turnstile 验证即可获得内存临时令牌（设备在线期间持续有效，离线满 24 小时后自动销毁）：
@@ -185,7 +185,7 @@ go build -trimpath -ldflags="-s -w -X mcp-remoteaccess/internal/protocol.Default
      - 根目录 `.env` 填入 `TURNSTILE_SITE_KEY`（若使用 Workers / Pages 托管再填 `TURNSTILE_VERIFY_URL`）。
      - `relay-server` 启动项传入 `-turnstile-secret <Secret Key>`（或环境变量 `RELAY_TURNSTILE_SECRET`）。
   4. **执行 `.\build.ps1` / `./build.sh`**：自动构建全平台二进制与 `web/dist/turnstile/index.html`（如使用 Workers / Pages，上传 `web/dist/turnstile/` 即可）。
-  5. **使用流程**：开发者通过 AI Agent 调用 `open_pairing`（上限 `max_devices <= 5`、`window_minutes <= 15`）开启配对窗口 → GUI 模式点击 **Quick Auth** 完成浏览器验证自动回传；CLI 模式执行 `user-client -cli -quick-auth`，点开终端打印的验证链接（支持本机或其他设备）完成验证后，将页面显示的临时令牌复制粘贴回终端即可建立连接。
+  5. **使用流程**：开发者通过 AI Agent 调用 `open_pairing`（单次增减上限 `±50`、总名额上限 `50`、有效期上限 `1440` 分钟 / 24 小时；`max_devices = 0` 查看状态，正数增加名额，负数减少名额）开启或管理配对窗口 → GUI 模式点击 **Quick Auth** 完成浏览器验证自动回传；CLI 模式执行 `user-client -cli -quick-auth`，点开终端打印的验证链接（支持本机或其他设备）完成验证后，将页面显示的临时令牌复制粘贴回终端即可建立连接。
   - **安全与重连语义**：WPS 窗口与临时令牌均仅存于服务端内存（重启即失效），临时令牌在设备在线期间不会过期，设备离线后保留 24 小时供重连、超时自动销毁；兑换接口先过 Cloudflare `siteverify` 再原子扣减名额，并严格校验 `redirect_uri` 仅限 `127.0.0.1` / `localhost`；客户端为临时令牌单独开槽存储（不覆盖固定 `user_key`，启动时优先使用固定 Key 并自动清理过期令牌），服务端重启或令牌到期返回 `401` 时会立即停止重连、清理失效槽位并弹窗提示重新验证。
 
 ### 2. 在目标机器运行用户客户端 (`user-client`)
@@ -223,7 +223,7 @@ go build -trimpath -ldflags="-s -w -X mcp-remoteaccess/internal/protocol.Default
 
 ---
 
-## 提供的 MCP 工具（15 个基础工具 + 可选 `open_pairing`）
+## 提供的 MCP 工具（13 个基础工具 + 可选 `open_pairing`）
 
 > 注：通过本地 `dev-client` 接入时提供全部工具；通过 `relay-server -mcp` 远程直连时不含依赖开发者本地机器的 `upload`、`download`、`forwarding`。当构建期配置了 `TURNSTILE_SITE_KEY` 时，两条路径均会自动注册 `open_pairing` 工具。
 
@@ -235,14 +235,16 @@ go build -trimpath -ldflags="-s -w -X mcp-remoteaccess/internal/protocol.Default
 6. `edit`：精准修改远程文件（支持精确匹配、Unicode 标点归一化、忽略行尾空白三层匹配，自动保留原文件编码、BOM 与 CRLF/LF 换行符）。
 7. `glob`：远程通配符搜索文件路径（支持 `**` 与 `{a,b}`）。
 8. `grep`：远程正则或字面量搜索文件内容（支持 `include` 过滤，自动适配多编码文件或指定 `encoding`）。
-9. `shell`：执行远程命令（默认 30s 超时自动转后台 Job；`timeout: 0` 立即转后台并等待最多 3s 首包输出；支持单次指定 `shell`；自动将目标机非 UTF-8 控制台输出如 Windows GBK/CP936 流式解码为 UTF-8，也支持 `encoding` 覆盖）。
-10. `job_list`：列出远程后台任务。
-11. `job_read`：增量字节游标（`next_offset`）读取后台任务输出，支持 `stalled` 检测。
-12. `job_kill`：强制终止远程后台任务及其子进程树。
+9. `shell`：执行远程命令（默认 30s 超时自动转后台 Job，不会杀进程；支持 `background: true` 显式后台启动，默认等待 5s 捕获启动输出或即时失败，`timeout: 0` 立即转后台；前台超长输出采用头尾保留、中间截断并显式报告非 0 退出码；支持单次指定 `shell`；自动将目标机非 UTF-8 控制台输出如 Windows GBK/CP936 流式解码为 UTF-8，也支持 `encoding` 覆盖）。
+10. `manage_job`：统一管理远程后台任务（`action: "list" | "read" | "send_input" | "kill"`）：
+    - `list`：列出远程后台任务（含 ID、状态、运行时长、PID/退出码与命令）。
+    - `read`：在 `timeout`（默认 5s，最高 15 分钟，`0` 立即返回）内等待任务退出或超时，返回最新状态与未读输出（省略 `offset` 时尾部优先增量读取，传 `offset` 时顺序分页读取，支持 `stalled` 检测）。
+    - `send_input`：向运行中后台任务的 `stdin` 管道写入文本，并自动等待 `timeout` 返回最新状态与输出。
+    - `kill`：强制终止远程后台任务及其子进程树并返回最终状态与未读输出。
 
-> **注**：命令与后台任务相关工具（9~12）参考了 [**`opencode-background-jobs`**](https://github.com/A8Cl233395/opencode-background-jobs)，在远程机器上同样支持超时自动转后台、断线不丢任务、增量拉取输出和进程树清理。
+> **注**：命令与后台任务相关工具（9~10）参考了 [**`opencode-background-jobs`**](https://github.com/A8Cl233395/opencode-background-jobs)，在远程机器上同样支持显式/超时自动转后台、断线不丢任务、`stdin` 交互、尾部优先增量拉取、有界环形内存缓冲（不自动杀进程）和进程树清理。
 
-13. `upload`：从开发者本机流式上传文件或整个目录到远程目标机（含 SHA256 校验，仅 `dev-client` 可用）。
-14. `download`：从远程目标机流式下载文件或整个目录到开发者本机（含 SHA256 校验，仅 `dev-client` 可用）。
-15. `forwarding`：统一管理双向 TCP/UDP 端口转发（`action: "add" | "remove" | "list"`，`protocol: "tcp" | "udp"`，支持 `remote_to_local` 与 `local_to_remote`，仅 `dev-client` 可用）。
-16. `open_pairing`（仅配置 `TURNSTILE_SITE_KEY` 时注册）：在 `relay-server` 上开启内存态 WPS 限时免密配对窗口（入参 `max_devices` 1–5、默认 1；`window_minutes` 1–15、默认 5），同时支持 `dev-client` 与 `relay-server -mcp`。
+11. `upload`：从开发者本机流式上传文件或整个目录到远程目标机（含 SHA256 校验，仅 `dev-client` 可用）。
+12. `download`：从远程目标机流式下载文件或整个目录到开发者本机（含 SHA256 校验，仅 `dev-client` 可用）。
+13. `forwarding`：统一管理双向 TCP/UDP 端口转发（`action: "add" | "remove" | "list"`，`protocol: "tcp" | "udp"`，支持 `remote_to_local` 与 `local_to_remote`，仅 `dev-client` 可用）。
+14. `open_pairing`（仅配置 `TURNSTILE_SITE_KEY` 时注册）：在 `relay-server` 上开启、调整或查看内存态 WPS 限时免密配对窗口（入参 `max_devices` 范围 `-50`–`50`、默认 `0`：`0` 为查看当前状态，正数为增加名额且总上限 `50`，负数为减少名额；`window_minutes` 1–1440 即最高 24 小时、新开窗口默认 5 分钟），同时支持 `dev-client` 与 `relay-server -mcp`。

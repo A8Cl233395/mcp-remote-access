@@ -49,7 +49,7 @@ Three-component pure-Go (`CGO_ENABLED=0`) suite bridging local MCP `stdio` to re
 5. **MCP Tool, Encoding & Job Semantics (`internal/agent`)**:
    - File tools (`fs.go`) match OpenCode semantics: 1-based line numbers, 2000-line / 50KB pagination, 3-tier `edit` matching (exact -> Unicode normalized -> line-trimmed), and CRLF/LF preservation.
    - Multi-encoding (`encoding.go`): Check BOMs (UTF-8-BOM, UTF-16LE/BE) *before* the NUL-byte binary check; auto-detect non-UTF-8 files using `SystemFileEncoding()` first and preserve encoding/BOM on `edit`. `write` defaults to `utf-8` and must reject `encoding: "auto"`. `shellStreamWriter` stream-decodes child console output into UTF-8.
-   - Background jobs (`jobs.go`) remain decoupled from WebSocket/Yamux reconnects and kill entire process trees (`taskkill /f /t` on Windows, `-pgid` on Unix).
+   - Background jobs (`jobs.go`, `jobs_truncate.go`) are managed via unified `manage_job` (`list`, `read`, `send_input`, `kill`) alongside `shell` (`background` + unified wait-before-background `timeout`), keep a bounded in-memory sliding/tail buffer without auto-killing on log size or spilling files to disk, use head+tail middle truncation for completed output and tail-first reads for unread output, remain decoupled from WebSocket/Yamux reconnects, and kill entire process trees (`taskkill /f /t` on Windows, `-pgid` on Unix).
    - Shell fallback chains (`shell.go`): Windows `pwsh -> powershell -> cmd`; Linux `bash -> sh -> ash`.
 
 6. **Disconnect, Kick & Error Popup Semantics (`internal/protocol`, `internal/relay`, `internal/agent`)**:

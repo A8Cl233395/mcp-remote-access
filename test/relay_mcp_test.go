@@ -345,15 +345,15 @@ func TestRelayServerMCPAndOAuth(t *testing.T) {
 		t.Fatalf("expected 202 Accepted on notification, got %d", notifRes.StatusCode)
 	}
 
-	// tools/list must expose 12 tools and exclude upload, download, forwarding
+	// tools/list must expose 10 tools and exclude upload, download, forwarding
 	_, listBody := callStreamableMCP(httpSrv.URL+"/mcp", accessToken, sess1, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
 		"method":  "tools/list",
 	})
 	toolsArr := listBody["result"].(map[string]any)["tools"].([]any)
-	if len(toolsArr) != 12 {
-		t.Fatalf("expected 12 remote MCP tools, got %d", len(toolsArr))
+	if len(toolsArr) != 10 {
+		t.Fatalf("expected 10 remote MCP tools, got %d", len(toolsArr))
 	}
 	for _, rawTool := range toolsArr {
 		name := rawTool.(map[string]any)["name"].(string)

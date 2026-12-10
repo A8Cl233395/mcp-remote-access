@@ -182,8 +182,8 @@ func TestEndToEndAllToolsAndAutoUpdate(t *testing.T) {
 	listToolsResp := callMCP("tools/list", map[string]any{})
 	toolsResult := listToolsResp["result"].(map[string]any)
 	toolsList := toolsResult["tools"].([]any)
-	if len(toolsList) != 15 {
-		t.Fatalf("expected 15 MCP tools, got %d", len(toolsList))
+	if len(toolsList) != 13 {
+		t.Fatalf("expected 13 MCP tools, got %d", len(toolsList))
 	}
 
 	// Tool 1: list_machines
@@ -307,7 +307,7 @@ func TestEndToEndAllToolsAndAutoUpdate(t *testing.T) {
 		t.Fatalf("shell foreground failed: %s", txt)
 	}
 
-	// Tool 9, 10, 11, 12: background job lifecycle (shell timeout=0 -> job_list -> job_read -> job_kill)
+	// Tool 9 & 10: background job lifecycle (shell background:true -> manage_job list/read/kill)
 	var bgCmd string
 	if runtime.GOOS == "windows" {
 		bgCmd = "powershell -NoLogo -NoProfile -Command \"Write-Output 'bg-started'; Start-Sleep -Seconds 30\""
@@ -315,30 +315,32 @@ func TestEndToEndAllToolsAndAutoUpdate(t *testing.T) {
 		bgCmd = "echo bg-started; sleep 30"
 	}
 	txt, isErr = callTool("shell", map[string]any{
-		"command": bgCmd,
-		"timeout": 0,
+		"command":    bgCmd,
+		"background": true,
+		"timeout":    1500,
 	})
-	if isErr || !strings.Contains(txt, "job #1") {
+	if isErr || !strings.Contains(txt, "job ID: 1") {
 		t.Fatalf("shell background start failed: %s", txt)
 	}
 
-	txt, isErr = callTool("job_list", map[string]any{})
-	if isErr || !strings.Contains(txt, "#1  running") {
-		t.Fatalf("job_list failed: %s", txt)
+	txt, isErr = callTool("manage_job", map[string]any{"action": "list"})
+	if isErr || !strings.Contains(txt, "1  running") {
+		t.Fatalf("manage_job list failed: %s", txt)
 	}
 
-	txt, isErr = callTool("job_read", map[string]any{
+	txt, isErr = callTool("manage_job", map[string]any{
+		"action":  "read",
 		"id":      "1",
 		"offset":  0,
 		"timeout": 1000,
 	})
 	if isErr || !strings.Contains(txt, "bg-started") {
-		t.Fatalf("job_read failed: %s", txt)
+		t.Fatalf("manage_job read failed: %s", txt)
 	}
 
-	txt, isErr = callTool("job_kill", map[string]any{"id": "1"})
-	if isErr || !strings.Contains(txt, "job #1 killed") {
-		t.Fatalf("job_kill failed: %s", txt)
+	txt, isErr = callTool("manage_job", map[string]any{"action": "kill", "id": "1"})
+	if isErr || !strings.Contains(txt, "Stopped job 1") {
+		t.Fatalf("manage_job kill failed: %s", txt)
 	}
 
 	// Tool 13 & 14: upload & download (both single file and directory tree)
@@ -730,10 +732,11 @@ func TestJobSurvivesReconnectAndShellFallback(t *testing.T) {
 	}
 
 	res := callTool("shell", map[string]any{
-		"command": cmdStr,
-		"timeout": 0,
+		"command":    cmdStr,
+		"background": true,
+		"timeout":    0,
 	})
-	if res.IsError || !strings.Contains(res.Content[0].Text, "job #1") {
+	if res.IsError || !strings.Contains(res.Content[0].Text, "job ID: 1") {
 		t.Fatalf("start bg job failed: %+v", res)
 	}
 
@@ -753,14 +756,14 @@ func TestJobSurvivesReconnectAndShellFallback(t *testing.T) {
 	}
 
 	// Wait for part-2 to finish and read incremental output
-	time.Sleep(2500 * time.Millisecond)
-	resRead := callTool("job_read", map[string]any{
+	resRead := callTool("manage_job", map[string]any{
+		"action":  "read",
 		"id":      "1",
 		"offset":  0,
-		"timeout": 2000,
+		"timeout": 5000,
 	})
 	if resRead.IsError || !strings.Contains(resRead.Content[0].Text, "part-1") || !strings.Contains(resRead.Content[0].Text, "part-2") {
-		t.Fatalf("job_read after completion failed: %+v", resRead)
+		t.Fatalf("manage_job read after completion failed: %+v", resRead)
 	}
 }
 

@@ -311,9 +311,7 @@ func SelfUpdateAndRestart(ctx context.Context, state RestartState, onStatus func
 		onStatus("Update applied, restarting...")
 	}
 	cmd := exec.Command(exe, os.Args[1:]...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.Stdin = os.Stdin
+	configureRestartCmd(cmd)
 	cmd.Env = buildHandoffEnv(os.Environ(), state)
 	if err := cmd.Start(); err != nil {
 		return err

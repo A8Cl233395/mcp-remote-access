@@ -301,7 +301,7 @@ func (m *MCPServer) dispatchTool(name string, rawArgs json.RawMessage) (string, 
 		}
 		return m.backend.OpenPairing(args.MaxDevices, args.WindowMinutes)
 
-	case "switch_workdir", "read", "write", "edit", "glob", "grep", "shell", "job_list", "job_read", "job_kill":
+	case "switch_workdir", "read", "write", "edit", "glob", "grep", "shell", "manage_job":
 		var generic any
 		_ = json.Unmarshal(rawArgs, &generic)
 		resp, err := m.backend.CallRPC(name, generic)
@@ -372,21 +372,21 @@ func (m *MCPServer) dispatchTool(name string, rawArgs json.RawMessage) (string, 
 func openPairingToolDefinition() MCPToolDefinition {
 	return MCPToolDefinition{
 		Name:        "open_pairing",
-		Description: "Open a temporary in-memory WPS pairing window on the relay server so user-client devices can authenticate via Cloudflare Turnstile and receive a temporary token (kept alive while online, destroyed 24 hours after the device goes offline) without needing the fixed user key.",
+		Description: "Open, adjust, or inspect the temporary in-memory WPS pairing window on the relay server so user-client devices can authenticate via Cloudflare Turnstile and receive a temporary token (kept alive while online, destroyed 24 hours after the device goes offline) without needing the fixed user key.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"max_devices": map[string]any{
 					"type":        "integer",
-					"minimum":     1,
-					"maximum":     5,
-					"description": "Maximum number of devices allowed to pair during this window (1-5, default: 1).",
+					"minimum":     -50,
+					"maximum":     50,
+					"description": "Device pairing slot delta (-50 to 50, default: 0). Positive (1-50) adds pairing slots (total active slots capped at 50); 0 inspects current pairing window status without modifying it; negative (-50 to -1) reduces remaining slots (closing the window if reduced to 0).",
 				},
 				"window_minutes": map[string]any{
 					"type":        "integer",
 					"minimum":     1,
-					"maximum":     15,
-					"description": "Duration of the pairing window in minutes (1-15, default: 5).",
+					"maximum":     1440,
+					"description": "Duration of the pairing window in minutes (1-1440, up to 24 hours). When omitted: defaults to 5 minutes if opening a closed window, or preserves the existing expiration if adjusting an already-active window. Ignored when max_devices is 0.",
 				},
 			},
 		},
@@ -577,7 +577,7 @@ func ToolDefinitions() []MCPToolDefinition {
 		},
 		{
 			Name:        "shell",
-			Description: "Execute a shell command on the remote machine and return its output (automatically decoding non-UTF-8 console output such as Windows GBK/CP936 to UTF-8). Commands accept an optional timeout; a command that does not finish within 30 seconds is moved to a background job. Background jobs survive network reconnects; read them with job_read and stop them with job_kill.",
+			Description: "Execute a shell command on the remote machine and return its output (automatically decoding non-UTF-8 console output such as Windows GBK/CP936 to UTF-8). Each call runs in a fresh shell session; working directory changes and environment variables do not persist across calls. Quote file paths containing spaces or special characters. Prefer dedicated tools over shell commands when possible. Commands still running after their timeout move to the background instead of being stopped, and background jobs survive network reconnects. Use background: true for long-running commands (dev servers, watchers, long builds) instead of detaching with &, nohup, tmux, or screen. Manage background jobs with manage_job.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -587,7 +587,7 @@ func ToolDefinitions() []MCPToolDefinition {
 					},
 					"workdir": map[string]any{
 						"type":        "string",
-						"description": "Working directory to execute the command in. Defaults to the remote machine's current working directory.",
+						"description": "Working directory to execute the command in. Defaults to the remote machine's current working directory. When possible, avoid changing directories in the command and set the working directory here instead.",
 					},
 					"shell": map[string]any{
 						"type":        "string",
@@ -597,7 +597,11 @@ func ToolDefinitions() []MCPToolDefinition {
 						"type":        "integer",
 						"minimum":     0,
 						"maximum":     900000,
-						"description": "Timeout in milliseconds. Set to 0 to start in the background and wait once for its first output (up to 3000 ms). Defaults to 30000 ms.",
+						"description": "Optional wait time in milliseconds before moving a still-running command to the background (default 30000, or 5000 when background is true; max 900000). Set to 0 to move to the background immediately. Background jobs are not stopped by this timeout.",
+					},
+					"background": map[string]any{
+						"type":        "boolean",
+						"description": "Start a long-running command in the background (useful for dev servers, watchers, and long builds), waiting up to 5000 ms by default to capture startup output or immediate failures before returning. You do not need to use '&' at the end of the command when using this parameter.",
 					},
 					"encoding": map[string]any{
 						"type":        "string",
@@ -608,52 +612,37 @@ func ToolDefinitions() []MCPToolDefinition {
 			},
 		},
 		{
-			Name:        "job_list",
-			Description: "List background jobs on the active remote machine with their id, command, status, elapsed time, and exit code.",
-			InputSchema: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
-			},
-		},
-		{
-			Name:        "job_read",
-			Description: "Read output from a background job on the active remote machine. Reads are incremental and include next_offset. When the job has exited, the result reports its status and any unread output; call job_read again if unread output remains. By default, returns as soon as unread output exists; otherwise blocks up to 5000 ms.",
+			Name:        "manage_job",
+			Description: "Manage background shell jobs on the active remote machine: list running and recent jobs, read job output, send input to a running job's stdin pipe, or stop a job and its child processes. Use read to wait for a job to finish or check its latest output, send_input to write to stdin, and kill to stop it.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"action": map[string]any{
+						"type":        "string",
+						"enum":        []string{"list", "read", "send_input", "kill"},
+						"description": "Action to perform.\n\"list\": list background jobs on the active remote machine with their ID, status, elapsed time, exit code, and command.\n\"read\": wait up to timeout for the job to exit (or return immediately if already finished or timeout is 0) and return its status and unread output.\n\"send_input\": write text to a running job's stdin pipe, then wait up to timeout and return its status and output.\n\"kill\": stop a running job and its child processes, returning its final status and any unread output.",
+					},
 					"id": map[string]any{
-						"description": "Job id returned by the shell tool or job_list.",
+						"type":        "string",
+						"description": "Job ID returned by the shell tool or manage_job list. Required for read, send_input, and kill.",
 					},
 					"offset": map[string]any{
 						"type":        "integer",
 						"minimum":     0,
-						"description": "Byte offset to read from. Omit to continue from the previous read; pass 0 to re-read from the beginning.",
+						"description": "Byte offset to start reading from (only for action \"read\"). Omit to read unread output from the previous read position; pass 0 to read from the beginning.",
 					},
 					"timeout": map[string]any{
 						"type":        "integer",
 						"minimum":     0,
 						"maximum":     900000,
-						"description": "Timeout in milliseconds. Defaults to 5000 ms; clamped to 60000 ms (900000 ms when wait_for_exit is true).",
+						"description": "Optional wait time in milliseconds for action \"read\" or \"send_input\" before returning while the job continues in the background (default 5000, max 900000). Set to 0 to return immediately without waiting.",
 					},
-					"wait_for_exit": map[string]any{
-						"type":        "boolean",
-						"description": "Wait until the job exits or timeout elapses, instead of returning on new output. Defaults to false.",
-					},
-				},
-				"required": []string{"id"},
-			},
-		},
-		{
-			Name:        "job_kill",
-			Description: "Stop a background job and its child processes on the active remote machine, then return its final status and any unread output. Killing an exited job is a no-op.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"id": map[string]any{
-						"description": "Job id returned by the shell tool or job_list.",
+					"input": map[string]any{
+						"type":        "string",
+						"description": "Text to write to the job's stdin pipe (required for action \"send_input\"). Include a trailing newline (\\n) when submitting a line.",
 					},
 				},
-				"required": []string{"id"},
+				"required": []string{"action"},
 			},
 		},
 		{

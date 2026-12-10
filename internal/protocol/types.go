@@ -121,6 +121,7 @@ type OpenPairingRequest struct {
 }
 
 type OpenPairingResponse struct {
+	Active        bool  `json:"active"`
 	MaxDevices    int   `json:"max_devices"`
 	Remaining     int   `json:"remaining"`
 	WindowMinutes int   `json:"window_minutes"`

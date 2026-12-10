@@ -399,6 +399,7 @@ func (c *Client) Run(ctx context.Context) error {
 					c.setStatus(fmt.Sprintf("Error: %v", fatalErr))
 					return fatalErr
 				}
+				c.opts.Logger.Printf("Auto-update error (continuing with current binary): %v", updErr)
 			}
 		}
 
@@ -897,11 +898,12 @@ func (c *Client) dispatchRPC(req protocol.RPCRequest) protocol.RPCResponse {
 
 	case "shell":
 		var p struct {
-			Command  string `json:"command"`
-			Workdir  string `json:"workdir,omitempty"`
-			Shell    string `json:"shell,omitempty"`
-			Timeout  *int   `json:"timeout,omitempty"`
-			Encoding string `json:"encoding,omitempty"`
+			Command    string `json:"command"`
+			Workdir    string `json:"workdir,omitempty"`
+			Shell      string `json:"shell,omitempty"`
+			Timeout    *int   `json:"timeout,omitempty"`
+			Background bool   `json:"background,omitempty"`
+			Encoding   string `json:"encoding,omitempty"`
 		}
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return protocol.RPCResponse{OK: false, Error: "invalid shell arguments"}
@@ -925,47 +927,67 @@ func (c *Client) dispatchRPC(req protocol.RPCRequest) protocol.RPCResponse {
 			}
 			shellPath = resolvedShell
 		}
-		content, meta, err := c.jobs.ExecuteShellWithEncoding(p.Command, cwd, shellPath, p.Timeout, p.Encoding, c.pushStateUpdate)
+		content, meta, err := c.jobs.ExecuteShellWithOptions(p.Command, cwd, shellPath, p.Timeout, p.Background, p.Encoding, c.pushStateUpdate)
 		if err != nil {
 			return protocol.RPCResponse{OK: false, Error: err.Error()}
 		}
 		return protocol.RPCResponse{OK: true, Content: content, Metadata: meta}
 
-	case "job_list":
-		content, meta := c.jobs.ListJobs()
-		return protocol.RPCResponse{OK: true, Content: content, Metadata: meta}
-
-	case "job_read":
+	case "manage_job":
 		var p struct {
-			ID          any   `json:"id"`
-			Offset      *int  `json:"offset,omitempty"`
-			Timeout     *int  `json:"timeout,omitempty"`
-			WaitForExit *bool `json:"wait_for_exit,omitempty"`
+			Action  string  `json:"action"`
+			ID      any     `json:"id,omitempty"`
+			Offset  *int    `json:"offset,omitempty"`
+			Timeout *int    `json:"timeout,omitempty"`
+			Input   *string `json:"input,omitempty"`
 		}
-		if err := json.Unmarshal(req.Params, &p); err != nil || p.ID == nil {
-			return protocol.RPCResponse{OK: false, Error: "job_read requires `id`"}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return protocol.RPCResponse{OK: false, Error: "invalid manage_job arguments"}
 		}
-		idStr := fmt.Sprintf("%v", p.ID)
-		waitForExit := p.WaitForExit != nil && *p.WaitForExit
-		content, meta, err := c.jobs.ReadJob(idStr, p.Offset, p.Timeout, waitForExit)
-		if err != nil {
-			return protocol.RPCResponse{OK: false, Error: err.Error()}
-		}
-		return protocol.RPCResponse{OK: true, Content: content, Metadata: meta}
+		switch p.Action {
+		case "list":
+			content, meta := c.jobs.ListJobs()
+			return protocol.RPCResponse{OK: true, Content: content, Metadata: meta}
 
-	case "job_kill":
-		var p struct {
-			ID any `json:"id"`
+		case "read":
+			idStr, err := parseJobIDParam(p.ID, "read")
+			if err != nil {
+				return protocol.RPCResponse{OK: false, Error: err.Error()}
+			}
+			content, meta, err := c.jobs.ReadJob(idStr, p.Offset, p.Timeout)
+			if err != nil {
+				return protocol.RPCResponse{OK: false, Error: err.Error()}
+			}
+			return protocol.RPCResponse{OK: true, Content: content, Metadata: meta}
+
+		case "send_input":
+			idStr, err := parseJobIDParam(p.ID, "send_input")
+			if err != nil {
+				return protocol.RPCResponse{OK: false, Error: err.Error()}
+			}
+			if p.Input == nil {
+				return protocol.RPCResponse{OK: false, Error: `Missing required argument ` + "`input`" + ` (string) for manage_job action "send_input".`}
+			}
+			content, meta, err := c.jobs.SendInput(idStr, *p.Input, p.Timeout)
+			if err != nil {
+				return protocol.RPCResponse{OK: false, Error: err.Error()}
+			}
+			return protocol.RPCResponse{OK: true, Content: content, Metadata: meta}
+
+		case "kill":
+			idStr, err := parseJobIDParam(p.ID, "kill")
+			if err != nil {
+				return protocol.RPCResponse{OK: false, Error: err.Error()}
+			}
+			content, meta, err := c.jobs.KillJob(idStr, c.pushStateUpdate)
+			if err != nil {
+				return protocol.RPCResponse{OK: false, Error: err.Error()}
+			}
+			return protocol.RPCResponse{OK: true, Content: content, Metadata: meta}
+
+		default:
+			return protocol.RPCResponse{OK: false, Error: `The manage_job tool was called with invalid arguments: ` + "`action`" + ` must be one of "list", "read", "send_input", or "kill".`}
 		}
-		if err := json.Unmarshal(req.Params, &p); err != nil || p.ID == nil {
-			return protocol.RPCResponse{OK: false, Error: "job_kill requires `id`"}
-		}
-		idStr := fmt.Sprintf("%v", p.ID)
-		content, meta, err := c.jobs.KillJob(idStr, c.pushStateUpdate)
-		if err != nil {
-			return protocol.RPCResponse{OK: false, Error: err.Error()}
-		}
-		return protocol.RPCResponse{OK: true, Content: content, Metadata: meta}
 
 	default:
 		return protocol.RPCResponse{OK: false, Error: fmt.Sprintf("unknown RPC method: %s", req.Method)}

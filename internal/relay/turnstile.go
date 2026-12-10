@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -19,9 +20,8 @@ var turnstilePageHTML string
 
 const (
 	defaultTurnstileVerifyEndpoint = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
-	MaxPairingDevices              = 5
-	MaxPairingWindowMinutes        = 15
-	DefaultPairingDevices          = 1
+	MaxPairingDevices              = 50
+	MaxPairingWindowMinutes        = 24 * 60
 	DefaultPairingWindowMinutes    = 5
 	TempTokenTTL                   = 24 * time.Hour
 	relayConfigPlaceholder         = "<!--__RELAY_CONFIG__-->"
@@ -45,37 +45,107 @@ func (s *Server) turnstileEnabled() bool {
 	return strings.TrimSpace(s.cfg.TurnstileSecret) != ""
 }
 
-// OpenPairing opens or resets the in-memory WPS pairing window with hard upper bounds.
+func remainingWindowMinutes(now, expiresAt time.Time) int {
+	d := expiresAt.Sub(now)
+	if d <= 0 {
+		return 0
+	}
+	mins := int(math.Ceil(d.Minutes()))
+	if mins < 1 {
+		mins = 1
+	}
+	return mins
+}
+
+// OpenPairing inspects or adjusts the in-memory WPS pairing window with hard bounds:
+//   - maxDevices == 0: inspect current status without modifying the window.
+//   - maxDevices > 0 (1..MaxPairingDevices): add pairing slots (total active slots capped at MaxPairingDevices).
+//   - maxDevices < 0 (-MaxPairingDevices..-1): reduce pairing slots (closes window if reduced to <= 0).
 func (s *Server) OpenPairing(maxDevices, windowMinutes int) (protocol.OpenPairingResponse, error) {
 	if !s.turnstileEnabled() {
 		return protocol.OpenPairingResponse{}, fmt.Errorf("turnstile passwordless authentication is not enabled on relay-server (-turnstile-secret not configured)")
 	}
+	if maxDevices < -MaxPairingDevices || maxDevices > MaxPairingDevices {
+		return protocol.OpenPairingResponse{}, fmt.Errorf("max_devices must be between %d and %d (got %d)", -MaxPairingDevices, MaxPairingDevices, maxDevices)
+	}
+
+	now := time.Now()
+
 	if maxDevices == 0 {
-		maxDevices = DefaultPairingDevices
+		s.wpsMu.Lock()
+		if s.wpsRemaining <= 0 || !now.Before(s.wpsExpiresAt) {
+			s.wpsRemaining = 0
+			s.wpsExpiresAt = time.Time{}
+			s.wpsMu.Unlock()
+			return protocol.OpenPairingResponse{
+				Active:     false,
+				MaxDevices: MaxPairingDevices,
+			}, nil
+		}
+		rem := s.wpsRemaining
+		exp := s.wpsExpiresAt
+		s.wpsMu.Unlock()
+		return protocol.OpenPairingResponse{
+			Active:        true,
+			MaxDevices:    MaxPairingDevices,
+			Remaining:     rem,
+			WindowMinutes: remainingWindowMinutes(now, exp),
+			ExpiresAt:     exp.Unix(),
+		}, nil
 	}
-	if windowMinutes == 0 {
-		windowMinutes = DefaultPairingWindowMinutes
-	}
-	if maxDevices < 1 || maxDevices > MaxPairingDevices {
-		return protocol.OpenPairingResponse{}, fmt.Errorf("max_devices must be between 1 and %d (got %d)", MaxPairingDevices, maxDevices)
-	}
-	if windowMinutes < 1 || windowMinutes > MaxPairingWindowMinutes {
+
+	if windowMinutes < 0 || windowMinutes > MaxPairingWindowMinutes {
 		return protocol.OpenPairingResponse{}, fmt.Errorf("window_minutes must be between 1 and %d (got %d)", MaxPairingWindowMinutes, windowMinutes)
 	}
 
-	expiresAt := time.Now().Add(time.Duration(windowMinutes) * time.Minute)
 	s.wpsMu.Lock()
+	activeBefore := s.wpsRemaining > 0 && now.Before(s.wpsExpiresAt)
+	cur := 0
+	if activeBefore {
+		cur = s.wpsRemaining
+	} else {
+		s.wpsRemaining = 0
+		s.wpsExpiresAt = time.Time{}
+	}
+
+	next := cur + maxDevices
+	if next > MaxPairingDevices {
+		next = MaxPairingDevices
+	}
+	if next <= 0 {
+		s.wpsRemaining = 0
+		s.wpsExpiresAt = time.Time{}
+		s.wpsMu.Unlock()
+
+		s.cfg.Logger.Printf("WPS pairing window closed: delta=%d", maxDevices)
+		return protocol.OpenPairingResponse{
+			Active:     false,
+			MaxDevices: MaxPairingDevices,
+		}, nil
+	}
+
+	var expiresAt time.Time
+	if windowMinutes > 0 {
+		expiresAt = now.Add(time.Duration(windowMinutes) * time.Minute)
+	} else if activeBefore {
+		expiresAt = s.wpsExpiresAt
+	} else {
+		expiresAt = now.Add(time.Duration(DefaultPairingWindowMinutes) * time.Minute)
+	}
+
+	s.wpsRemaining = next
 	s.wpsExpiresAt = expiresAt
-	s.wpsRemaining = maxDevices
 	s.wpsMu.Unlock()
 
-	s.cfg.Logger.Printf("WPS pairing window opened: max_devices=%d window_minutes=%d expires_at=%s",
-		maxDevices, windowMinutes, expiresAt.Format(time.RFC3339))
+	respWindow := remainingWindowMinutes(now, expiresAt)
+	s.cfg.Logger.Printf("WPS pairing window updated: delta=%+d remaining=%d/%d window_minutes=%d expires_at=%s",
+		maxDevices, next, MaxPairingDevices, respWindow, expiresAt.Format(time.RFC3339))
 
 	return protocol.OpenPairingResponse{
-		MaxDevices:    maxDevices,
-		Remaining:     maxDevices,
-		WindowMinutes: windowMinutes,
+		Active:        true,
+		MaxDevices:    MaxPairingDevices,
+		Remaining:     next,
+		WindowMinutes: respWindow,
 		ExpiresAt:     expiresAt.Unix(),
 	}, nil
 }

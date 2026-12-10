@@ -237,7 +237,7 @@ func TestShellStreamWriterDecoding(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 
 	rec.mu.Lock()
-	got := rec.buf.String()
+	got := string(rec.buf)
 	rec.mu.Unlock()
 
 	want := "正在测试命令输出\r\n目录\r\n来自UTF8工具的中文输出\n请输入继续:"
@@ -288,7 +288,7 @@ func TestShellStreamWriterCP437FallbackWithGBK(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 
 	rec.mu.Lock()
-	got := rec.buf.String()
+	got := string(rec.buf)
 	rec.mu.Unlock()
 
 	want := "来自PowerShell的UTF8中文\n来自GBK工具的中文输出：配置文件读取成功\r\n"
@@ -322,7 +322,7 @@ func TestShellStreamWriterUTF8ConsoleMultiCJK(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 
 	rec.mu.Lock()
-	got := rec.buf.String()
+	got := string(rec.buf)
 	rec.mu.Unlock()
 
 	want := "UTF8正常输出\n简体中文GBK输出：操作成功\r\n日本語のテキスト出力テストです\r\n繁體中文測試輸出：讀取設定檔成功\r\n"
@@ -345,7 +345,7 @@ func TestShellStreamWriterCP437ShortGBK(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 
 	rec.mu.Lock()
-	got := rec.buf.String()
+	got := string(rec.buf)
 	rec.mu.Unlock()
 
 	want := "错误\r\n"

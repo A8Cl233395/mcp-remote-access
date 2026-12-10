@@ -307,16 +307,30 @@ func (s *Session) ListMachinesFormatted() (string, map[string]any, error) {
 }
 
 func FormatOpenPairing(res protocol.OpenPairingResponse) (string, map[string]any) {
-	expStr := time.Unix(res.ExpiresAt, 0).Format(time.RFC3339)
-	text := fmt.Sprintf(
-		"WPS pairing window opened:\n  Max devices:    %d\n  Remaining:      %d\n  Window:         %d minute(s)\n  Expires at:     %s\nGO GO GO",
-		res.MaxDevices,
-		res.Remaining,
-		res.WindowMinutes,
-		expStr,
-	)
+	capLimit := res.MaxDevices
+	if capLimit <= 0 {
+		capLimit = 50
+	}
+	active := (res.Active || res.ExpiresAt > 0) && res.Remaining > 0
+	var text string
+	if !active {
+		text = fmt.Sprintf(
+			"WPS pairing window closed:\n  Remaining:      0 / %d",
+			capLimit,
+		)
+	} else {
+		expStr := time.Unix(res.ExpiresAt, 0).Format(time.RFC3339)
+		text = fmt.Sprintf(
+			"WPS pairing window active:\n  Remaining:      %d / %d\n  Window:         %d minute(s)\n  Expires at:     %s\nGO GO GO",
+			res.Remaining,
+			capLimit,
+			res.WindowMinutes,
+			expStr,
+		)
+	}
 	return text, map[string]any{
-		"max_devices":    res.MaxDevices,
+		"active":         active,
+		"max_devices":    capLimit,
 		"remaining":      res.Remaining,
 		"window_minutes": res.WindowMinutes,
 		"expires_at":     res.ExpiresAt,

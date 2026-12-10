@@ -32,18 +32,94 @@ func TestOpenPairingLimitsAndDisabled(t *testing.T) {
 		TurnstileSiteKey: "test-site-key",
 		Logger:           log.New(io.Discard, "", 0),
 	})
+
+	// Per-call limit checks
+	if MaxPairingDevices != 50 || MaxPairingWindowMinutes != 1440 {
+		t.Fatalf("unexpected pairing limits: devices=%d minutes=%d", MaxPairingDevices, MaxPairingWindowMinutes)
+	}
 	if _, err := srv.OpenPairing(MaxPairingDevices+1, 5); err == nil {
-		t.Fatal("expected error when max_devices exceeds hard limit")
+		t.Fatal("expected error when max_devices exceeds upper limit 50")
+	}
+	if _, err := srv.OpenPairing(-MaxPairingDevices-1, 5); err == nil {
+		t.Fatal("expected error when max_devices is below lower limit -50")
 	}
 	if _, err := srv.OpenPairing(1, MaxPairingWindowMinutes+1); err == nil {
-		t.Fatal("expected error when window_minutes exceeds hard limit")
+		t.Fatal("expected error when window_minutes exceeds 24h (1440m)")
 	}
-	res, err := srv.OpenPairing(0, 0)
+	if _, err := srv.OpenPairing(1, -1); err == nil {
+		t.Fatal("expected error when window_minutes is negative")
+	}
+
+	// 0 inspects status when closed without opening a window
+	status, err := srv.OpenPairing(0, 0)
 	if err != nil {
-		t.Fatalf("expected default OpenPairing to succeed, got: %v", err)
+		t.Fatalf("expected status check to succeed, got: %v", err)
 	}
-	if res.MaxDevices != DefaultPairingDevices || res.WindowMinutes != DefaultPairingWindowMinutes || res.Remaining != DefaultPairingDevices {
-		t.Fatalf("unexpected default OpenPairing response: %+v", res)
+	if status.Active || status.Remaining != 0 || status.ExpiresAt != 0 || status.MaxDevices != MaxPairingDevices {
+		t.Fatalf("unexpected closed status: %+v", status)
+	}
+
+	// Negative when already closed stays closed cleanly
+	closedRes, err := srv.OpenPairing(-5, 0)
+	if err != nil {
+		t.Fatalf("expected negative delta on closed window to succeed, got: %v", err)
+	}
+	if closedRes.Active || closedRes.Remaining != 0 || closedRes.ExpiresAt != 0 {
+		t.Fatalf("unexpected result after reducing closed window: %+v", closedRes)
+	}
+
+	// Open with default window (5m) when window_minutes == 0 on a closed window
+	res, err := srv.OpenPairing(30, 0)
+	if err != nil {
+		t.Fatalf("expected OpenPairing(30, 0) to succeed, got: %v", err)
+	}
+	if !res.Active || res.Remaining != 30 || res.WindowMinutes != DefaultPairingWindowMinutes || res.MaxDevices != MaxPairingDevices {
+		t.Fatalf("unexpected OpenPairing(30, 0) response: %+v", res)
+	}
+
+	// Status check (0) does not mutate remaining or expiration
+	status2, err := srv.OpenPairing(0, 60)
+	if err != nil {
+		t.Fatalf("expected status check while active to succeed, got: %v", err)
+	}
+	if !status2.Active || status2.Remaining != 30 || status2.ExpiresAt != res.ExpiresAt {
+		t.Fatalf("status check should not mutate window: got %+v want remaining=30 expires_at=%d", status2, res.ExpiresAt)
+	}
+
+	// Additive increase capped at total limit 50, with 24h (1440m) window
+	resCap, err := srv.OpenPairing(30, MaxPairingWindowMinutes)
+	if err != nil {
+		t.Fatalf("expected OpenPairing(30, 1440) to succeed, got: %v", err)
+	}
+	if !resCap.Active || resCap.Remaining != MaxPairingDevices || resCap.WindowMinutes != MaxPairingWindowMinutes {
+		t.Fatalf("expected total remaining capped at 50 and 1440m window, got: %+v", resCap)
+	}
+
+	// Negative delta reduces remaining and preserves existing expiration when window_minutes == 0
+	resDec, err := srv.OpenPairing(-12, 0)
+	if err != nil {
+		t.Fatalf("expected OpenPairing(-12, 0) to succeed, got: %v", err)
+	}
+	if !resDec.Active || resDec.Remaining != 38 || resDec.ExpiresAt != resCap.ExpiresAt {
+		t.Fatalf("unexpected response after -12: got %+v (want remaining=38 expires_at=%d)", resDec, resCap.ExpiresAt)
+	}
+
+	// Adding more with window_minutes == 0 preserves existing expiration
+	resAdd, err := srv.OpenPairing(2, 0)
+	if err != nil {
+		t.Fatalf("expected OpenPairing(2, 0) to succeed, got: %v", err)
+	}
+	if !resAdd.Active || resAdd.Remaining != 40 || resAdd.ExpiresAt != resCap.ExpiresAt {
+		t.Fatalf("unexpected response after +2: got %+v (want remaining=40 expires_at=%d)", resAdd, resCap.ExpiresAt)
+	}
+
+	// Reducing past 0 closes the window immediately
+	resClose, err := srv.OpenPairing(-50, 0)
+	if err != nil {
+		t.Fatalf("expected OpenPairing(-50, 0) to succeed, got: %v", err)
+	}
+	if resClose.Active || resClose.Remaining != 0 || resClose.ExpiresAt != 0 || resClose.WindowMinutes != 0 {
+		t.Fatalf("expected window to close after -50, got: %+v", resClose)
 	}
 }
 
@@ -309,11 +385,11 @@ func TestOpenPairingViaMCPAndDevSession(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil {
 		t.Fatalf("decode /mcp response failed: %v", err)
 	}
-	if rpcResp.Result.IsError || len(rpcResp.Result.Content) == 0 || !strings.Contains(rpcResp.Result.Content[0].Text, "Max devices:    2") {
+	if rpcResp.Result.IsError || len(rpcResp.Result.Content) == 0 || !strings.Contains(rpcResp.Result.Content[0].Text, "Remaining:      2 / 50") {
 		t.Fatalf("unexpected /mcp open_pairing result: %+v", rpcResp.Result)
 	}
 
-	// Path 2: dev-client Session over Yamux StreamTypeOpenPairing
+	// Path 2: dev-client Session over Yamux StreamTypeOpenPairing (adds +3 on top of existing 2 -> 5)
 	devSess := dev.NewSession(dev.SessionConfig{
 		ServerAddr: ts.URL,
 		DevKey:     "d-key",
@@ -327,8 +403,26 @@ func TestOpenPairingViaMCPAndDevSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dev.Session.OpenPairing failed: %v", err)
 	}
-	if !strings.Contains(text, "Max devices:    3") || meta["window_minutes"] != 8 {
+	if !strings.Contains(text, "Remaining:      5 / 50") || meta["remaining"] != 5 || meta["window_minutes"] != 8 {
 		t.Fatalf("unexpected dev.Session.OpenPairing output: text=%q meta=%+v", text, meta)
+	}
+
+	// Status check via dev-client (0)
+	textStatus, metaStatus, err := devSess.OpenPairing(0, 0)
+	if err != nil {
+		t.Fatalf("dev.Session.OpenPairing(0, 0) failed: %v", err)
+	}
+	if !strings.Contains(textStatus, "Remaining:      5 / 50") || metaStatus["active"] != true {
+		t.Fatalf("unexpected status output: text=%q meta=%+v", textStatus, metaStatus)
+	}
+
+	// Reduce to close via dev-client (-5)
+	textClosed, metaClosed, err := devSess.OpenPairing(-5, 0)
+	if err != nil {
+		t.Fatalf("dev.Session.OpenPairing(-5, 0) failed: %v", err)
+	}
+	if !strings.Contains(textClosed, "WPS pairing window closed:") || metaClosed["active"] != false || metaClosed["remaining"] != 0 {
+		t.Fatalf("unexpected closed output: text=%q meta=%+v", textClosed, metaClosed)
 	}
 }
 
