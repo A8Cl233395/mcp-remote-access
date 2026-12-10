@@ -935,11 +935,12 @@ func (c *Client) dispatchRPC(req protocol.RPCRequest) protocol.RPCResponse {
 
 	case "manage_job":
 		var p struct {
-			Action  string  `json:"action"`
-			ID      any     `json:"id,omitempty"`
-			Offset  *int    `json:"offset,omitempty"`
-			Timeout *int    `json:"timeout,omitempty"`
-			Input   *string `json:"input,omitempty"`
+			Action      string  `json:"action"`
+			ID          any     `json:"id,omitempty"`
+			Offset      *int    `json:"offset,omitempty"`
+			Timeout     *int    `json:"timeout,omitempty"`
+			WaitForExit bool    `json:"wait_for_exit,omitempty"`
+			Input       *string `json:"input,omitempty"`
 		}
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return protocol.RPCResponse{OK: false, Error: "invalid manage_job arguments"}
@@ -954,7 +955,7 @@ func (c *Client) dispatchRPC(req protocol.RPCRequest) protocol.RPCResponse {
 			if err != nil {
 				return protocol.RPCResponse{OK: false, Error: err.Error()}
 			}
-			content, meta, err := c.jobs.ReadJob(idStr, p.Offset, p.Timeout)
+			content, meta, err := c.jobs.ReadJob(idStr, p.Offset, p.Timeout, p.WaitForExit)
 			if err != nil {
 				return protocol.RPCResponse{OK: false, Error: err.Error()}
 			}
@@ -968,7 +969,7 @@ func (c *Client) dispatchRPC(req protocol.RPCRequest) protocol.RPCResponse {
 			if p.Input == nil {
 				return protocol.RPCResponse{OK: false, Error: `Missing required argument ` + "`input`" + ` (string) for manage_job action "send_input".`}
 			}
-			content, meta, err := c.jobs.SendInput(idStr, *p.Input, p.Timeout)
+			content, meta, err := c.jobs.SendInput(idStr, *p.Input, p.Timeout, p.WaitForExit)
 			if err != nil {
 				return protocol.RPCResponse{OK: false, Error: err.Error()}
 			}

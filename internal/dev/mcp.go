@@ -613,7 +613,7 @@ func ToolDefinitions() []MCPToolDefinition {
 		},
 		{
 			Name:        "manage_job",
-			Description: "Manage background shell jobs on the active remote machine: list running and recent jobs, read job output, send input to a running job's stdin pipe, or stop a job and its child processes. Use read to wait for a job to finish or check its latest output, send_input to write to stdin, and kill to stop it.",
+			Description: "Manage background shell jobs on the active remote machine: list running and recent jobs, read job output, send input to a running job's stdin pipe, or stop a job and its child processes. Background jobs do not push completion notifications; use read (optionally with wait_for_exit: true to block indefinitely until exit) to wait for a job to finish or check its latest output, send_input to write to stdin, and kill to stop it.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -635,7 +635,11 @@ func ToolDefinitions() []MCPToolDefinition {
 						"type":        "integer",
 						"minimum":     0,
 						"maximum":     900000,
-						"description": "Optional wait time in milliseconds for action \"read\" or \"send_input\" before returning while the job continues in the background (default 5000, max 900000). Set to 0 to return immediately without waiting.",
+						"description": "Optional wait time in milliseconds for action \"read\" or \"send_input\" before returning while the job continues in the background (default 5000, max 900000). Set to 0 to return immediately without waiting. Ignored when wait_for_exit is true.",
+					},
+					"wait_for_exit": map[string]any{
+						"type":        "boolean",
+						"description": "If true (for action \"read\" or \"send_input\"), wait indefinitely until the job exits without a timeout limit (overrides timeout). Use when you want to block until a long-running build, test, or script finishes.",
 					},
 					"input": map[string]any{
 						"type":        "string",

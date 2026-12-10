@@ -430,7 +430,7 @@ func (reg *JobRegistry) backgroundResult(rec *JobRecord, origin string, waitMs i
 		}
 		sections = append(sections, strings.Join(bodyParts, "\n"))
 	}
-	sections = append(sections, `Use manage_job with action "read" to check output or wait for exit, "send_input" to write to stdin, or "kill" to stop the job.`)
+	sections = append(sections, `Background jobs do not send automatic completion notifications. Use manage_job with action "read" (pass wait_for_exit: true to block until exit) to check output or wait for exit, "send_input" to write to stdin, or "kill" to stop the job.`)
 
 	meta := map[string]any{
 		"jobId":      id,
@@ -509,7 +509,7 @@ func (reg *JobRegistry) ListJobs() (string, map[string]any) {
 	}
 }
 
-func (reg *JobRegistry) SendInput(id string, input string, timeoutMs *int) (string, map[string]any, error) {
+func (reg *JobRegistry) SendInput(id string, input string, timeoutMs *int, waitForExit bool) (string, map[string]any, error) {
 	id = normalizeJobID(id)
 	rec := reg.get(id)
 	if rec == nil {
@@ -534,14 +534,14 @@ func (reg *JobRegistry) SendInput(id string, input string, timeoutMs *int) (stri
 		return "", nil, fmt.Errorf("Failed to write to job %s stdin: %v", id, err)
 	}
 
-	return reg.readJobInternal(id, nil, timeoutMs, &n)
+	return reg.readJobInternal(id, nil, timeoutMs, waitForExit, &n)
 }
 
-func (reg *JobRegistry) ReadJob(id string, offset *int, timeoutMs *int) (string, map[string]any, error) {
-	return reg.readJobInternal(id, offset, timeoutMs, nil)
+func (reg *JobRegistry) ReadJob(id string, offset *int, timeoutMs *int, waitForExit bool) (string, map[string]any, error) {
+	return reg.readJobInternal(id, offset, timeoutMs, waitForExit, nil)
 }
 
-func (reg *JobRegistry) readJobInternal(id string, offset *int, timeoutMs *int, sentBytes *int) (string, map[string]any, error) {
+func (reg *JobRegistry) readJobInternal(id string, offset *int, timeoutMs *int, waitForExit bool, sentBytes *int) (string, map[string]any, error) {
 	id = normalizeJobID(id)
 	rec := reg.get(id)
 	if rec == nil {
@@ -566,12 +566,16 @@ func (reg *JobRegistry) readJobInternal(id string, offset *int, timeoutMs *int, 
 	alive := rec.Status == JobStatusRunning
 	rec.mu.Unlock()
 
-	if alive && waitMs > 0 {
-		timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
-		select {
-		case <-rec.doneCh:
-			timer.Stop()
-		case <-timer.C:
+	if alive {
+		if waitForExit {
+			<-rec.doneCh
+		} else if waitMs > 0 {
+			timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
+			select {
+			case <-rec.doneCh:
+				timer.Stop()
+			case <-timer.C:
+			}
 		}
 	}
 

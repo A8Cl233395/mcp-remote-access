@@ -43,7 +43,7 @@ func TestReadJobWaitsForExit(t *testing.T) {
 	}()
 
 	waitMs := 2000
-	content, meta, err := reg.ReadJob("1", nil, &waitMs)
+	content, meta, err := reg.ReadJob("1", nil, &waitMs, false)
 	if err != nil {
 		t.Fatalf("ReadJob failed: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestReadJobTimeoutWhileRunning(t *testing.T) {
 
 	waitMs := 150
 	start := time.Now()
-	content, meta, err := reg.ReadJob("2", nil, &waitMs)
+	content, meta, err := reg.ReadJob("2", nil, &waitMs, false)
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("ReadJob failed: %v", err)
@@ -192,7 +192,7 @@ func TestShellSendInputAndNonZeroExit(t *testing.T) {
 		t.Fatalf("expected background receipt with job ID, got meta=%v out=%s", bgMeta, bgOut)
 	}
 
-	sendOut, sendMeta, err := reg.SendInput(jobID, "hello-stdin\n", intPtr(5000))
+	sendOut, sendMeta, err := reg.SendInput(jobID, "hello-stdin\n", intPtr(5000), false)
 	if err != nil {
 		t.Fatalf("SendInput failed: %v", err)
 	}
@@ -201,5 +201,55 @@ func TestShellSendInputAndNonZeroExit(t *testing.T) {
 	}
 	if sendMeta["status"] != string(JobStatusExited) {
 		t.Fatalf("expected job to exit after stdin line, got meta=%v", sendMeta)
+	}
+}
+
+func TestReadJobWaitForExitIndefinitely(t *testing.T) {
+	reg := NewJobRegistry()
+
+	rec := &JobRecord{
+		ID:           "3",
+		Command:      "long-cmd",
+		StartedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+		LastOutputAt: time.Now(),
+		Status:       JobStatusRunning,
+		Promoted:     true,
+		doneCh:       make(chan struct{}),
+	}
+	reg.mu.Lock()
+	reg.records["3"] = rec
+	reg.mu.Unlock()
+
+	go func() {
+		time.Sleep(180 * time.Millisecond)
+		_, _ = rec.writeOutput([]byte("finally done\n"))
+		rec.mu.Lock()
+		code := 0
+		now := time.Now()
+		rec.ExitCode = &code
+		rec.Status = JobStatusExited
+		rec.CompletedAt = &now
+		rec.LastOutputAt = now
+		rec.mu.Unlock()
+		close(rec.doneCh)
+	}()
+
+	// Even with timeout=10ms, waitForExit=true must ignore timeout and block until exit.
+	shortTimeout := 10
+	start := time.Now()
+	content, meta, err := reg.ReadJob("3", nil, &shortTimeout, true)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("ReadJob(waitForExit=true) failed: %v", err)
+	}
+	if elapsed < 150*time.Millisecond {
+		t.Fatalf("expected waitForExit=true to block until exit (~180ms), returned in %v", elapsed)
+	}
+	if meta["status"] != string(JobStatusExited) {
+		t.Fatalf("expected status=%q, got %v", JobStatusExited, meta["status"])
+	}
+	if !strings.Contains(content, "finally done") {
+		t.Fatalf("expected output to contain 'finally done', got:\n%s", content)
 	}
 }
